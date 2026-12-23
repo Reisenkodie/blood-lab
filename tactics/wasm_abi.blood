@@ -1,38 +1,50 @@
 namespace tactics
 
-/// Creates a new Game instance and returns an opaque handle for WASM/C callers.
+/// Creates a new Game with the default seed (2026) and returns an opaque handle.
 @export("game_new")
 pub fn game_new() -> u64 {
     std.hot.box_new<Game>(new_game())
 }
 
-/// Drops a Game instance created by game_new.
+/// Creates a new Game with an explicit 64-bit seed.
+@export("game_new_seeded")
+pub fn game_new_seeded(seed: u64) -> u64 {
+    std.hot.box_new<Game>(new_game_seeded(seed))
+}
+
+/// Drops a Game instance.
 @export("game_free")
 pub fn game_free(handle: u64) -> bool {
     std.hot.try_box_drop<Game>(handle)
 }
 
-/// Resets the game to Room 1.
+/// Resets the game to Room 1 with the given seed (pass 0 to keep current seed).
 @export("game_reset")
-pub fn game_reset(handle: u64) -> bool {
+pub fn game_reset(handle: u64, seed: u64) -> bool {
     let .Some(g) = std.hot.try_box_take<Game>(handle) else { return false }
-    let _ = g
-    std.hot.box_put<Game>(handle, new_game())
+    let next_seed = if seed == 0u64 { g.seed } else { seed }
+    std.hot.box_put<Game>(handle, new_game_seeded(next_seed))
     true
 }
 
 /// Applies an action:
-/// kind: 0=Move, 1=Strike, 2=Shove, 3=Leap, 4=EndTurn
-/// dir:  0=North, 1=South, 2=East, 3=West
+/// kind: 0=Move, 1=Strike, 2=Shove, 3=Leap, 4=EndTurn, 5=Grapple, 6=Guard, 7=Undo, 8=PickUpgrade
+/// arg:  dir_code (0=N,1=S,2=E,3=W) for directional actions; choice (0..2) for PickUpgrade
 /// Returns 1 if accepted, 0 if rejected or invalid handle.
 @export("game_action")
-pub fn game_action(handle: u64, kind: i32, dir_code: i32) -> i32 {
+pub fn game_action(handle: u64, kind: i32, arg: i32) -> i32 {
     let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0 }
     defer { std.hot.box_put<Game>(handle, move g) }
     let ok = provide { NullSink } {
         if kind == 4 {
             apply_action(mut g, .EndTurn)
-        } else if dir_from_code(dir_code) is .Some(d) {
+        } else if kind == 6 {
+            apply_action(mut g, .Guard)
+        } else if kind == 7 {
+            apply_action(mut g, .Undo)
+        } else if kind == 8 {
+            apply_action(mut g, .PickUpgrade(arg))
+        } else if dir_from_code(arg) is .Some(d) {
             if kind == 0 {
                 apply_action(mut g, .Move(d))
             } else if kind == 1 {
@@ -41,6 +53,8 @@ pub fn game_action(handle: u64, kind: i32, dir_code: i32) -> i32 {
                 apply_action(mut g, .Shove(d))
             } else if kind == 3 {
                 apply_action(mut g, .Leap(d))
+            } else if kind == 5 {
+                apply_action(mut g, .Grapple(d))
             } else {
                 false
             }
@@ -51,18 +65,20 @@ pub fn game_action(handle: u64, kind: i32, dir_code: i32) -> i32 {
     if ok { 1 } else { 0 }
 }
 
-/// Writes a flat i32 snapshot into out:
-/// [0..10):  player_x, player_y, player_hp, player_max_hp, ap, room, turn, kills, score, status
-/// [10..74): 64 tile codes (0=Floor, 1=Wall, 2=Pit, 3=Spikes)
-/// [74..138): 64 telegraph damage values (0=safe, >0=incoming dmg)
-/// [138]:    enemy count N (<= 8)
-/// [139..139 + N*9): for each enemy: id, kind, x, y, hp, max_hp, alive(0/1), intent_dir, intent_active(0/1)
+/// Writes a flat i32 snapshot into out (needs >= 256 i32 words):
+/// [0..20): player_x, player_y, player_hp, player_max_hp, ap, room, turn, kills, score, status,
+///          shield, counter_shove(0/1), relics_mask, can_undo(0/1), seed_lo, seed_hi,
+///          upg0, upg1, upg2, total_rooms
+/// [20..84):  64 tile codes (0=Floor, 1=Wall, 2=Pit, 3=Spikes, 4=Cracked, 5=Barrel)
+/// [84..148): 64 telegraph damage values (0=safe, >0=incoming dmg)
+/// [148]:     enemy count N (<= 8)
+/// [149..149 + N*11): per enemy: id, kind, x, y, hp, max_hp, alive, intent_dir, intent_active, intent_tx, intent_ty
 /// Returns number of i32 words written.
 @export("game_snapshot")
 pub fn game_snapshot(handle: u64, mut out: [i32]) -> i32 {
     let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0 }
     defer { std.hot.box_put<Game>(handle, move g) }
-    if out.len() < 220u64 {
+    if out.len() < 256u64 {
         return 0
     }
     out[0u64] = g.player_x
@@ -75,21 +91,31 @@ pub fn game_snapshot(handle: u64, mut out: [i32]) -> i32 {
     out[7u64] = g.kills
     out[8u64] = g.score
     out[9u64] = g.status.code()
+    out[10u64] = g.shield
+    out[11u64] = if g.counter_shove { 1 } else { 0 }
+    out[12u64] = g.relics.to_i32()
+    out[13u64] = if g.can_undo { 1 } else { 0 }
+    out[14u64] = (g.seed & 0xffffffffu64).to_i32()
+    out[15u64] = ((g.seed >> 32u64) & 0xffffffffu64).to_i32()
+    out[16u64] = if g.upgrade_choices.len() > 0u64 { g.upgrade_choices[0u64] } else { -1 }
+    out[17u64] = if g.upgrade_choices.len() > 1u64 { g.upgrade_choices[1u64] } else { -1 }
+    out[18u64] = if g.upgrade_choices.len() > 2u64 { g.upgrade_choices[2u64] } else { -1 }
+    out[19u64] = TOTAL_ROOMS
 
     for y in 0i32..GRID_H {
         for x in 0i32..GRID_W {
             let idx = (y * GRID_W + x).to_u64()
-            out[10u64 + idx] = tile_at(g, x, y).code()
-            out[74u64 + idx] = telegraph_damage_at(g, x, y)
+            out[20u64 + idx] = tile_at(g, x, y).code()
+            out[84u64 + idx] = telegraph_damage_at(g, x, y)
         }
     }
 
     let n = g.enemies.len()
     let capped = if n > 8u64 { 8u64 } else { n }
-    out[138u64] = capped.to_i32()
+    out[148u64] = capped.to_i32()
     for i in 0u64..capped {
         let e = g.enemies[i]
-        let base = 139u64 + i * 9u64
+        let base = 149u64 + i * 11u64
         out[base + 0u64] = e.id
         out[base + 1u64] = e.kind.code()
         out[base + 2u64] = e.x
@@ -99,8 +125,10 @@ pub fn game_snapshot(handle: u64, mut out: [i32]) -> i32 {
         out[base + 6u64] = if e.alive { 1 } else { 0 }
         out[base + 7u64] = e.intent_dir.code()
         out[base + 8u64] = if e.intent_active { 1 } else { 0 }
+        out[base + 9u64] = e.intent_tx
+        out[base + 10u64] = e.intent_ty
     }
-    (139u64 + capped * 9u64).to_i32()
+    (149u64 + capped * 11u64).to_i32()
 }
 
 /// Copies the newline-joined combat log into out[u8] and returns bytes written.

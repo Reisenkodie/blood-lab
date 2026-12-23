@@ -5,4 +5,4 @@ Experimental projects exploring the [Blood programming language](https://blood-l
 ## Projects
 
 - **`smoke/`** — Minimal Blood 0.0.20 sanity check and `pkg/verify` counter model-checking demo.
-- **`tactics/`** — *Blood Tactics*: an *Into the Breach*-style 8×8 turn-based tactical skirmish game with telegraphed enemy attacks, knockback hazards, friendly fire, `pkg/verify` model checking, property tests, native ANSI terminal CLI, and a 0-import WebAssembly (`cdylib`) browser UI.
+- **`tactics/`** — *Blood Tactics v2*: seeded 5-room *Into the Breach*-style roguelike tactics game with procedural arenas, Iron Warden boss, Grapple, Guard + counter-shove, Undo Turn, explosive barrel chains, cracked floors, 6 Relics, `pkg/verify` model checking, 370 property-test trials, native ANSI CLI, and a 0-import WebAssembly (`cdylib`) browser UI.

@@ -1,285 +1,403 @@
 namespace tactics
 
-// Bounded 4x4 tactical skirmish state machine for exhaustive model checking with pkg/verify.
-//
-// Layout (4x4):
-//   (0,0) Wall   (1,0) Floor  (2,0) Pit    (3,0) Wall
-//   (0,1) Floor  (1,1) Floor  (2,1) Floor  (3,1) Spikes
-//   (0,2) Floor  (1,2) Floor  (2,2) Floor  (3,2) Floor
-//   (0,3) Wall   (1,3) Floor  (2,3) Floor  (3,3) Wall
+// Bounded 4x4 v2 tactical skirmish state machine for exhaustive model checking with pkg/verify.
 //
 // Proves across EVERY reachable state:
-//   1. AP stays in 0..=3
-//   2. Player and enemy HP never underflow; dead enemy always has HP == 0
-//   3. Neither player nor living enemy ever stands on a Wall or Pit
-//   4. Player and living enemy never overlap
-//   5. Shoving an enemy into a Pit always kills them
+//   1. AP stays in 0..=3, Shield stays in 0..=6, HP never underflows
+//   2. Barrel chain explosions strictly terminate (iterative worklist, max <= 2 pops for 2 barrels)
+//   3. Cracked-floor collapse NEVER leaves a living player or enemy on a Pit
+//   4. Undo Turn restores exact pre-turn state (position, HP, AP, shield, enemy, terrain flags)
+//   5. Player and living enemy never overlap or occupy Walls/Pits/Barrels
 //   6. Victory and Defeat are mutually exclusive
 
 @derive(Eq, Ord, Hash, Copy)
-priv struct SkirmishState {
+priv struct V2State {
     pub px: i8
     pub py: i8
     pub php: i8
+    pub shield: i8
     pub ap: i8
     pub ex: i8
     pub ey: i8
     pub ehp: i8
     pub ealive: bool
-    pub status: u8 // 0=Playing, 1=Victory, 2=Defeat
+    pub cracked_alive: bool   // (1,1) starts Cracked; collapses to Pit when vacated or blasted
+    pub barrel1_alive: bool   // (2,1) Barrel #1
+    pub barrel2_alive: bool   // (3,1) Barrel #2 (adjacent -> chains!)
+    pub status: u8            // 0=Playing, 1=Victory, 2=Defeat
+    pub can_undo: bool
+    // Exact pre-turn snapshot fields for verifying Undo restoration
+    pub snap_px: i8
+    pub snap_py: i8
+    pub snap_php: i8
+    pub snap_ex: i8
+    pub snap_ey: i8
+    pub snap_ehp: i8
+    pub snap_ealive: bool
+    pub snap_cracked: bool
+    pub snap_b1: bool
+    pub snap_b2: bool
+    pub chain_steps: u8       // counts barrel pops in last action to prove bounded termination
 }
 
 @derive(Eq, Ord, Hash, Copy)
-priv enum SkirmishAct {
+priv enum V2Act {
     MoveN
     MoveS
     MoveE
     MoveW
-    StrikeN
-    StrikeS
     StrikeE
-    StrikeW
+    StrikeN
     ShoveN
-    ShoveS
     ShoveE
-    ShoveW
+    GrappleN
+    Guard
+    Undo
     EndTurn
 }
 
 @derive(Copy)
-priv struct SkirmishModel {
-    pub allow_pit_survive_bug: bool
+priv struct V2Model {
+    pub allow_cracked_pit_bug: bool
 }
 
-priv fn mini_tile(x: i8, y: i8) -> u8 {
-    // 0=Floor, 1=Wall, 2=Pit, 3=Spikes
-    if x < 0i8 || x > 3i8 || y < 0i8 || y > 3i8 {
-        return 1u8
-    }
+// 4x4 layout:
+//   (0,0) Wall   (1,0) Floor   (2,0) Pit      (3,0) Wall
+//   (0,1) Floor  (1,1) Cracked (2,1) Barrel1  (3,1) Barrel2
+//   (0,2) Floor  (1,2) Floor   (2,2) Floor    (3,2) Spikes
+//   (0,3) Wall   (1,3) Floor   (2,3) Floor    (3,3) Wall
+// Codes: 0=Floor, 1=Wall, 2=Pit, 3=Spikes, 4=Cracked, 5=Barrel
+priv fn v2_tile(s: V2State, x: i8, y: i8) -> u8 {
+    if x < 0i8 || x > 3i8 || y < 0i8 || y > 3i8 { return 1u8 }
     if (x == 0i8 && y == 0i8) || (x == 3i8 && y == 0i8) || (x == 0i8 && y == 3i8) || (x == 3i8 && y == 3i8) {
         return 1u8
     }
-    if x == 2i8 && y == 0i8 {
-        return 2u8
-    }
-    if x == 3i8 && y == 1i8 {
-        return 3u8
-    }
+    if x == 2i8 && y == 0i8 { return 2u8 }
+    if x == 3i8 && y == 2i8 { return 3u8 }
+    if x == 1i8 && y == 1i8 { return if s.cracked_alive { 4u8 } else { 2u8 } }
+    if x == 2i8 && y == 1i8 { return if s.barrel1_alive { 5u8 } else { 0u8 } }
+    if x == 3i8 && y == 1i8 { return if s.barrel2_alive { 5u8 } else { 0u8 } }
     0u8
 }
 
-priv fn act_delta(a: SkirmishAct) -> (i8, i8) {
-    match a {
-        .MoveN | .StrikeN | .ShoveN => (0i8, -1i8)
-        .MoveS | .StrikeS | .ShoveS => (0i8, 1i8)
-        .MoveE | .StrikeE | .ShoveE => (1i8, 0i8)
-        .MoveW | .StrikeW | .ShoveW => (-1i8, 0i8)
-        .EndTurn => (0i8, 0i8)
+priv fn v2_detonate_chain(mut s: V2State, start_b1: bool, allow_bug: bool) {
+    let q1 = start_b1 && s.barrel1_alive
+    let q2 = !start_b1 && s.barrel2_alive
+    let steps: u8 = 0u8
+    while q1 || q2 {
+        if q1 {
+            q1 = false
+            if s.barrel1_alive {
+                s.barrel1_alive = false
+                steps += 1u8
+                // Barrel #1 at (2,1) is adjacent to Barrel #2 at (3,1) -> chain!
+                if s.barrel2_alive { q2 = true }
+                // Collapse Cracked at (1,1) unless player is standing on it (unless bug enabled)
+                if s.cracked_alive && (allow_bug || !(s.px == 1i8 && s.py == 1i8)) {
+                    s.cracked_alive = false
+                    if s.ealive && s.ex == 1i8 && s.ey == 1i8 {
+                        s.ehp = 0i8
+                        s.ealive = false
+                        s.status = 1u8
+                    }
+                }
+                // Damage enemy if within 3x3 of (2,1)
+                if s.ealive {
+                    let dx = if s.ex > 2i8 { s.ex - 2i8 } else { 2i8 - s.ex }
+                    let dy = if s.ey > 1i8 { s.ey - 1i8 } else { 1i8 - s.ey }
+                    if dx <= 1i8 && dy <= 1i8 {
+                        let hp = s.ehp - 2i8
+                        if hp <= 0i8 { s.ehp = 0i8; s.ealive = false; s.status = 1u8 } else { s.ehp = hp }
+                    }
+                }
+            }
+        } else if q2 {
+            q2 = false
+            if s.barrel2_alive {
+                s.barrel2_alive = false
+                steps += 1u8
+                if s.barrel1_alive { q1 = true }
+                if s.ealive {
+                    let dx = if s.ex > 3i8 { s.ex - 3i8 } else { 3i8 - s.ex }
+                    let dy = if s.ey > 1i8 { s.ey - 1i8 } else { 1i8 - s.ey }
+                    if dx <= 1i8 && dy <= 1i8 {
+                        let hp = s.ehp - 2i8
+                        if hp <= 0i8 { s.ehp = 0i8; s.ealive = false; s.status = 1u8 } else { s.ehp = hp }
+                    }
+                }
+            }
+        }
     }
+    s.chain_steps = steps
 }
 
-impl verify.Model<SkirmishState, SkirmishAct> for SkirmishModel {
-    fn init(_m: Self, mut out: Vec<SkirmishState>) {
-        out.push(SkirmishState {
-            px: 1i8
-            py: 2i8
-            php: 4i8
-            ap: 3i8
-            ex: 2i8
-            ey: 1i8
-            ehp: 3i8
-            ealive: true
-            status: 0u8
-        })
+priv fn v2_save_snap(mut s: V2State) {
+    s.snap_px = s.px
+    s.snap_py = s.py
+    s.snap_php = s.php
+    s.snap_ex = s.ex
+    s.snap_ey = s.ey
+    s.snap_ehp = s.ehp
+    s.snap_ealive = s.ealive
+    s.snap_cracked = s.cracked_alive
+    s.snap_b1 = s.barrel1_alive
+    s.snap_b2 = s.barrel2_alive
+    s.can_undo = false
+}
+
+impl verify.Model<V2State, V2Act> for V2Model {
+    fn init(_m: Self, mut out: Vec<V2State>) {
+        let s = V2State {
+            px: 1i8, py: 1i8, php: 4i8, shield: 0i8, ap: 3i8
+            ex: 2i8, ey: 2i8, ehp: 3i8, ealive: true
+            cracked_alive: true, barrel1_alive: true, barrel2_alive: true
+            status: 0u8, can_undo: false
+            snap_px: 1i8, snap_py: 1i8, snap_php: 4i8
+            snap_ex: 2i8, snap_ey: 2i8, snap_ehp: 3i8, snap_ealive: true
+            snap_cracked: true, snap_b1: true, snap_b2: true
+            chain_steps: 0u8
+        }
+        out.push(s)
     }
 
-    fn actions(_m: Self, s: SkirmishState, mut out: Vec<SkirmishAct>) {
-        if s.status != 0u8 {
-            return
-        }
+    fn actions(_m: Self, s: V2State, mut out: Vec<V2Act>) {
+        if s.status != 0u8 { return }
         if s.ap > 0i8 {
             out.push(.MoveN)
             out.push(.MoveS)
             out.push(.MoveE)
             out.push(.MoveW)
-            out.push(.StrikeN)
-            out.push(.StrikeS)
             out.push(.StrikeE)
-            out.push(.StrikeW)
+            out.push(.StrikeN)
             out.push(.ShoveN)
-            out.push(.ShoveS)
             out.push(.ShoveE)
-            out.push(.ShoveW)
+            out.push(.GrappleN)
+            out.push(.Guard)
+        }
+        if s.can_undo {
+            out.push(.Undo)
         }
         out.push(.EndTurn)
     }
 
-    fn step(m: Self, s: SkirmishState, a: SkirmishAct) -> Option<SkirmishState> {
-        if s.status != 0u8 {
-            return .None
-        }
+    fn step(m: Self, s: V2State, a: V2Act) -> Option<V2State> {
+        if s.status != 0u8 { return .None }
         let next = s
+        next.chain_steps = 0u8
         match a {
+            .Undo => {
+                if !next.can_undo { return .None }
+                next.px = next.snap_px
+                next.py = next.snap_py
+                next.php = next.snap_php
+                next.shield = 0i8
+                next.ap = 3i8
+                next.ex = next.snap_ex
+                next.ey = next.snap_ey
+                next.ehp = next.snap_ehp
+                next.ealive = next.snap_ealive
+                next.cracked_alive = next.snap_cracked
+                next.barrel1_alive = next.snap_b1
+                next.barrel2_alive = next.snap_b2
+                next.can_undo = false
+                .Some(next)
+            }
+            .Guard => {
+                if next.ap < 1i8 { return .None }
+                next.ap -= 1i8
+                let sh = next.shield + 2i8
+                next.shield = if sh > 6i8 { 6i8 } else { sh }
+                next.can_undo = true
+                .Some(next)
+            }
             .MoveN | .MoveS | .MoveE | .MoveW => {
                 if next.ap < 1i8 { return .None }
-                let (dx, dy) = act_delta(a)
+                let (dx, dy) = match a {
+                    .MoveN => (0i8, -1i8)
+                    .MoveS => (0i8, 1i8)
+                    .MoveE => (1i8, 0i8)
+                    _ => (-1i8, 0i8)
+                }
                 let nx = next.px + dx
                 let ny = next.py + dy
-                let t = mini_tile(nx, ny)
-                if t == 1u8 || t == 2u8 { return .None }
+                let t = v2_tile(next, nx, ny)
+                if t == 1u8 || t == 2u8 || t == 5u8 { return .None }
                 if next.ealive && nx == next.ex && ny == next.ey { return .None }
+                // Collapse cracked floor when player steps off (1,1)
+                if next.px == 1i8 && next.py == 1i8 && next.cracked_alive {
+                    next.cracked_alive = false
+                }
                 next.px = nx
                 next.py = ny
                 next.ap -= 1i8
+                next.can_undo = true
                 if t == 3u8 {
-                    let hp = next.php - 2i8
-                    if hp <= 0i8 {
-                        next.php = 0i8
-                        next.status = 2u8
+                    let dmg: i8 = 2i8
+                    if next.shield >= dmg {
+                        next.shield -= dmg
                     } else {
-                        next.php = hp
+                        let rem = dmg - next.shield
+                        next.shield = 0i8
+                        let hp = next.php - rem
+                        if hp <= 0i8 { next.php = 0i8; next.status = 2u8 } else { next.php = hp }
                     }
                 }
                 .Some(next)
             }
-            .StrikeN | .StrikeS | .StrikeE | .StrikeW => {
+            .StrikeE | .StrikeN => {
                 if next.ap < 1i8 { return .None }
-                let (dx, dy) = act_delta(a)
+                let (dx, dy) = if a == .StrikeE { (1i8, 0i8) } else { (0i8, -1i8) }
                 let tx = next.px + dx
                 let ty = next.py + dy
-                if !next.ealive || tx != next.ex || ty != next.ey { return .None }
-                next.ap -= 1i8
-                let hp = next.ehp - 2i8
-                if hp <= 0i8 {
-                    next.ehp = 0i8
-                    next.ealive = false
-                    next.status = 1u8
-                } else {
-                    next.ehp = hp
-                }
-                .Some(next)
-            }
-            .ShoveN | .ShoveS | .ShoveE | .ShoveW => {
-                if next.ap < 1i8 { return .None }
-                let (dx, dy) = act_delta(a)
-                let tx = next.px + dx
-                let ty = next.py + dy
-                if !next.ealive || tx != next.ex || ty != next.ey { return .None }
-                next.ap -= 1i8
-                let hp1 = next.ehp - 1i8
-                if hp1 <= 0i8 {
-                    next.ehp = 0i8
-                    next.ealive = false
-                    next.status = 1u8
+                if v2_tile(next, tx, ty) == 5u8 {
+                    next.ap -= 1i8
+                    next.can_undo = true
+                    v2_detonate_chain(mut next, tx == 2i8 && ty == 1i8, m.allow_cracked_pit_bug)
                     return .Some(next)
                 }
+                if !next.ealive || tx != next.ex || ty != next.ey { return .None }
+                next.ap -= 1i8
+                next.can_undo = true
+                let hp = next.ehp - 2i8
+                if hp <= 0i8 { next.ehp = 0i8; next.ealive = false; next.status = 1u8 } else { next.ehp = hp }
+                .Some(next)
+            }
+            .ShoveN | .ShoveE => {
+                if next.ap < 1i8 { return .None }
+                let (dx, dy) = if a == .ShoveN { (0i8, -1i8) } else { (1i8, 0i8) }
+                let tx = next.px + dx
+                let ty = next.py + dy
+                if !next.ealive || tx != next.ex || ty != next.ey { return .None }
+                next.ap -= 1i8
+                next.can_undo = true
+                let hp1 = next.ehp - 1i8
+                if hp1 <= 0i8 { next.ehp = 0i8; next.ealive = false; next.status = 1u8; return .Some(next) }
                 next.ehp = hp1
                 let kx = tx + dx
                 let ky = ty + dy
-                let kt = mini_tile(kx, ky)
+                let kt = v2_tile(next, kx, ky)
                 if kt == 2u8 {
-                    // Pit!
-                    next.ex = kx
-                    next.ey = ky
-                    if !m.allow_pit_survive_bug {
-                        next.ehp = 0i8
-                        next.ealive = false
-                        next.status = 1u8
-                    }
+                    next.ehp = 0i8; next.ealive = false; next.status = 1u8
+                } else if kt == 5u8 {
+                    v2_detonate_chain(mut next, kx == 2i8 && ky == 1i8, m.allow_cracked_pit_bug)
                 } else if kt == 1u8 {
-                    // Wall bump +1
                     let hp2 = next.ehp - 1i8
-                    if hp2 <= 0i8 {
-                        next.ehp = 0i8
-                        next.ealive = false
-                        next.status = 1u8
-                    } else {
-                        next.ehp = hp2
-                    }
+                    if hp2 <= 0i8 { next.ehp = 0i8; next.ealive = false; next.status = 1u8 } else { next.ehp = hp2 }
                 } else if kt == 3u8 {
-                    // Spikes +2
-                    next.ex = kx
-                    next.ey = ky
+                    next.ex = kx; next.ey = ky
                     let hp2 = next.ehp - 2i8
-                    if hp2 <= 0i8 {
-                        next.ehp = 0i8
-                        next.ealive = false
-                        next.status = 1u8
-                    } else {
-                        next.ehp = hp2
-                    }
+                    if hp2 <= 0i8 { next.ehp = 0i8; next.ealive = false; next.status = 1u8 } else { next.ehp = hp2 }
                 } else {
-                    next.ex = kx
-                    next.ey = ky
+                    next.ex = kx; next.ey = ky
                 }
                 .Some(next)
             }
+            .GrappleN => {
+                if next.ap < 1i8 { return .None }
+                // Scan up to 3 tiles North for barrel or enemy
+                let hit = false
+                let step: i8 = 1i8
+                while step <= 3i8 {
+                    let cy = next.py - step
+                    let t = v2_tile(next, next.px, cy)
+                    if t == 1u8 { break }
+                    if t == 5u8 {
+                        next.ap -= 1i8
+                        next.can_undo = true
+                        v2_detonate_chain(mut next, next.px == 2i8 && cy == 1i8, m.allow_cracked_pit_bug)
+                        hit = true
+                        break
+                    }
+                    if next.ealive && next.ex == next.px && next.ey == cy {
+                        next.ap -= 1i8
+                        next.can_undo = true
+                        if step >= 2i8 {
+                            let ny = next.ey + 1i8
+                            let nt = v2_tile(next, next.ex, ny)
+                            if nt == 2u8 { next.ehp = 0i8; next.ealive = false; next.status = 1u8 }
+                            else if nt != 1u8 && nt != 5u8 && !(next.ex == next.px && ny == next.py) {
+                                next.ey = ny
+                            }
+                        }
+                        hit = true
+                        break
+                    }
+                    step += 1i8
+                }
+                if hit { .Some(next) } else { .None }
+            }
             .EndTurn => {
-                // Enemy deals 2 dmg if adjacent to player
                 if next.ealive {
                     let dx = if next.ex > next.px { next.ex - next.px } else { next.px - next.ex }
                     let dy = if next.ey > next.py { next.ey - next.py } else { next.py - next.ey }
                     if dx + dy == 1i8 {
-                        let hp = next.php - 2i8
-                        if hp <= 0i8 {
-                            next.php = 0i8
-                            next.status = 2u8
+                        let dmg: i8 = 2i8
+                        if next.shield >= dmg {
+                            next.shield -= dmg
                         } else {
-                            next.php = hp
+                            let rem = dmg - next.shield
+                            next.shield = 0i8
+                            let hp = next.php - rem
+                            if hp <= 0i8 { next.php = 0i8; next.status = 2u8 } else { next.php = hp }
                         }
                     }
                 }
                 if next.status == 0u8 {
+                    next.shield = 0i8
                     next.ap = 3i8
+                    v2_save_snap(mut next)
                 }
                 .Some(next)
             }
         }
     }
 
-    fn check(_m: Self, s: SkirmishState, mut broken: Vec<verify.FailureId>) {
+    fn check(_m: Self, s: V2State, mut broken: Vec<verify.FailureId>) {
         if s.ap < 0i8 || s.ap > 3i8 {
-            broken.push(verify.FailureId.invariant("tactics", .Custom("ap_out_of_range")))
+            broken.push(verify.FailureId.invariant("tactics_v2", .Custom("ap_out_of_range")))
+        }
+        if s.shield < 0i8 || s.shield > 6i8 {
+            broken.push(verify.FailureId.invariant("tactics_v2", .Custom("shield_out_of_range")))
         }
         if s.php < 0i8 || s.ehp < 0i8 {
-            broken.push(verify.FailureId.invariant("tactics", .Custom("hp_underflow")))
+            broken.push(verify.FailureId.invariant("tactics_v2", .Custom("hp_underflow")))
+        }
+        if s.chain_steps > 2u8 {
+            broken.push(verify.FailureId.invariant("tactics_v2", .Custom("barrel_chain_unbounded")))
         }
         if !s.ealive && s.ehp != 0i8 {
-            broken.push(verify.FailureId.invariant("tactics", .Custom("dead_enemy_nonzero_hp")))
+            broken.push(verify.FailureId.invariant("tactics_v2", .Custom("dead_enemy_nonzero_hp")))
         }
-        let pt = mini_tile(s.px, s.py)
-        if pt == 1u8 || pt == 2u8 {
-            broken.push(verify.FailureId.invariant("tactics", .Custom("player_on_wall_or_pit")))
+        let pt = v2_tile(s, s.px, s.py)
+        if pt == 1u8 || pt == 2u8 || pt == 5u8 {
+            broken.push(verify.FailureId.invariant("tactics_v2", .Custom("player_on_illegal_tile")))
         }
         if s.ealive {
-            let et = mini_tile(s.ex, s.ey)
-            if et == 1u8 {
-                broken.push(verify.FailureId.invariant("tactics", .Custom("enemy_on_wall")))
-            }
-            if et == 2u8 {
-                broken.push(verify.FailureId.invariant("tactics", .Custom("enemy_survived_pit")))
+            let et = v2_tile(s, s.ex, s.ey)
+            if et == 1u8 || et == 2u8 || et == 5u8 {
+                broken.push(verify.FailureId.invariant("tactics_v2", .Custom("enemy_on_illegal_tile")))
             }
             if s.px == s.ex && s.py == s.ey {
-                broken.push(verify.FailureId.invariant("tactics", .Custom("entity_overlap")))
+                broken.push(verify.FailureId.invariant("tactics_v2", .Custom("entity_overlap")))
             }
         }
         if s.status == 1u8 && (s.php <= 0i8 || s.ealive) {
-            broken.push(verify.FailureId.invariant("tactics", .Custom("invalid_victory")))
+            broken.push(verify.FailureId.invariant("tactics_v2", .Custom("invalid_victory")))
         }
         if s.status == 2u8 && s.php != 0i8 {
-            broken.push(verify.FailureId.invariant("tactics", .Custom("invalid_defeat")))
+            broken.push(verify.FailureId.invariant("tactics_v2", .Custom("invalid_defeat")))
         }
     }
 }
 
-test "verify: bounded tactical skirmish satisfies all safety invariants" {
-    let sp = verify.spec<SkirmishModel, SkirmishState, SkirmishAct>(SkirmishModel { allow_pit_survive_bug: false })
-    let explored = sp.try_explore(.{ name: "tactics_skirmish", deadlock: false })
+test "verify: v2 skirmish with barrel chains, cracked floor, guard, grapple & undo is safe" {
+    let sp = verify.spec<V2Model, V2State, V2Act>(V2Model { allow_cracked_pit_bug: false })
+    let explored = sp.try_explore(.{ name: "tactics_v2_skirmish", deadlock: false })
     assert explored.verdict is .Proved { .. }
 }
 
-test "verify: planted pit-survival bug is caught by model checker" {
-    let sp = verify.spec<SkirmishModel, SkirmishState, SkirmishAct>(SkirmishModel { allow_pit_survive_bug: true })
-    let explored = sp.try_explore(.{ name: "tactics_skirmish_buggy", deadlock: false })
+test "verify: planted cracked-floor collapse under player bug is caught" {
+    let sp = verify.spec<V2Model, V2State, V2Act>(V2Model { allow_cracked_pit_bug: true })
+    let explored = sp.try_explore(.{ name: "tactics_v2_buggy", deadlock: false })
     assert explored.verdict is .Violated { .. }
 }

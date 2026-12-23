@@ -1,24 +1,19 @@
 namespace tactics
 
-pub fn parse_room_tiles(rows: [str]) -> Vec<Tile> {
-    let tiles: Vec<Tile> = []
-    for r in 0u64..8u64 {
-        let row = rows[r]
-        for c in 0u64..8u64 {
-            let b = row.byte(c)
-            let t = if b == 35u8 {
-                Tile.Wall
-            } else if b == 79u8 {
-                Tile.Pit
-            } else if b == 94u8 {
-                Tile.Spikes
-            } else {
-                Tile.Floor
-            }
-            tiles.push(t)
-        }
+/// Deterministic SplitMix64 step for reproducible procedural generation.
+pub fn rng_next(mut state: u64) -> u64 {
+    state = state.wrapping_add(0x9e3779b97f4a7c15u64)
+    let z = state
+    z = (z ^ (z >> 30u64)).wrapping_mul(0xbf58476d1ce4e5b9u64)
+    z = (z ^ (z >> 27u64)).wrapping_mul(0x94d049bb133111ebu64)
+    z ^ (z >> 31u64)
+}
+
+pub fn rng_range(mut state: u64, bound: u64) -> u64 {
+    if bound <= 1u64 {
+        return 0u64
     }
-    tiles
+    rng_next(mut state) % bound
 }
 
 pub fn make_enemy(id: i32, kind: EnemyKind, x: i32, y: i32) -> Enemy {
@@ -33,7 +28,34 @@ pub fn make_enemy(id: i32, kind: EnemyKind, x: i32, y: i32) -> Enemy {
         alive: true
         intent_dir: .South
         intent_active: false
+        intent_tx: x
+        intent_ty: y
     }
+}
+
+pub fn parse_room_tiles(rows: [str]) -> Vec<Tile> {
+    let tiles: Vec<Tile> = []
+    for r in 0u64..8u64 {
+        let row = rows[r]
+        for c in 0u64..8u64 {
+            let b = row.byte(c)
+            let t = if b == 35u8 {
+                Tile.Wall
+            } else if b == 79u8 {
+                Tile.Pit
+            } else if b == 94u8 {
+                Tile.Spikes
+            } else if b == 126u8 {
+                Tile.Cracked
+            } else if b == 42u8 {
+                Tile.Barrel
+            } else {
+                Tile.Floor
+            }
+            tiles.push(t)
+        }
+    }
+    tiles
 }
 
 pub struct RoomSpec {
@@ -44,82 +66,283 @@ pub struct RoomSpec {
     pub enemies: Vec<Enemy>
 }
 
-pub fn room_spec(room: i32) -> RoomSpec {
+pub fn room_title(room: i32) -> str {
+    if room == 1 { "The Pitfall Hall" }
+    else if room == 2 { "Powder & Spikes" }
+    else if room == 3 { "Cracked Catacombs" }
+    else if room == 4 { "The Killbox" }
+    else { "Sanctum of the Iron Warden" }
+}
+
+priv fn idx_of(x: i32, y: i32) -> u64 {
+    (y * GRID_W + x).to_u64()
+}
+
+priv fn dist_m(x1: i32, y1: i32, x2: i32, y2: i32) -> i32 {
+    let dx = if x1 > x2 { x1 - x2 } else { x2 - x1 }
+    let dy = if y1 > y2 { y1 - y2 } else { y2 - y1 }
+    dx + dy
+}
+
+priv fn is_near_player(x: i32, y: i32, px: i32, py: i32) -> bool {
+    dist_m(x, y, px, py) <= 1
+}
+
+/// Checks via BFS that all Floor/Spikes/Cracked tiles reachable from (px, py)
+/// cover at least min_open tiles so the arena is never choked off.
+priv fn count_reachable(tiles: Vec<Tile>, start_x: i32, start_y: i32) -> i32 {
+    let visited: Vec<bool> = []
+    for _ in 0u64..64u64 {
+        visited.push(false)
+    }
+    let queue: Vec<i32> = []
+    let sidx = idx_of(start_x, start_y)
+    visited[sidx] = true
+    queue.push(start_y * GRID_W + start_x)
+    let head: u64 = 0u64
+    let count: i32 = 0
+    let dirs = [Dir.North, Dir.South, Dir.East, Dir.West]
+    while head < queue.len() {
+        let cur = queue[head]
+        head += 1u64
+        count += 1
+        let cx = cur % GRID_W
+        let cy = cur / GRID_W
+        for di in 0u64..4u64 {
+            let d = dirs[di]
+            let nx = cx + d.dx()
+            let ny = cy + d.dy()
+            if nx >= 1 && nx <= 6 && ny >= 1 && ny <= 6 {
+                let nidx = idx_of(nx, ny)
+                if !visited[nidx] {
+                    let t = tiles[nidx]
+                    if t == Tile.Floor || t == Tile.Spikes || t == Tile.Cracked {
+                        visited[nidx] = true
+                        queue.push(ny * GRID_W + nx)
+                    }
+                }
+            }
+        }
+    }
+    count
+}
+
+priv fn has_enemy_at(enemies: Vec<Enemy>, x: i32, y: i32) -> bool {
+    let n = enemies.len()
+    for i in 0u64..n {
+        if enemies[i].x == x && enemies[i].y == y {
+            return true
+        }
+    }
+    false
+}
+
+/// Generates a deterministic procedural arena for Rooms 1-4, or the Boss Sanctum for Room 5.
+pub fn generate_room(seed: u64, room: i32) -> RoomSpec {
+    if room >= TOTAL_ROOMS {
+        // Room 5: Sanctum of the Iron Warden (Boss Encounter)
+        // Flanking pits, cracked bridge, 3 powder kegs, Iron Warden + Lancer + Bomber
+        let rows = [
+            "########",
+            "#O....O#",
+            "#.*..*.#",
+            "#.~..~.#",
+            "#.#..#.#",
+            "#..^...#",
+            "#O.*..O#",
+            "########",
+        ]
+        let enemies: Vec<Enemy> = [
+            make_enemy(1, .Warden, 3, 2),
+            make_enemy(2, .Lancer, 6, 2),
+            make_enemy(3, .Bomber, 2, 3),
+        ]
+        return RoomSpec {
+            name: room_title(TOTAL_ROOMS)
+            tiles: parse_room_tiles(rows)
+            player_x: 4
+            player_y: 6
+            enemies: enemies
+        }
+    }
+
+    // Seeded procedural generation for Rooms 1..=4
+    let rstate = seed ^ (room.to_u64().wrapping_mul(0x517cc1b727220a95u64))
+    let tiles: Vec<Tile> = []
+    for y in 0i32..GRID_H {
+        for x in 0i32..GRID_W {
+            if x == 0 || x == 7 || y == 0 || y == 7 {
+                tiles.push(Tile.Wall)
+            } else {
+                tiles.push(Tile.Floor)
+            }
+        }
+    }
+
+    let px: i32 = 2 + rng_range(mut rstate, 4u64).to_i32() // x in 2..=5
+    let py: i32 = 5 + rng_range(mut rstate, 2u64).to_i32() // y in 5..=6
+
+    // Place 2-3 interior Wall pillars (only if connectivity stays >= 24 open tiles)
+    let wall_target: i32 = 2 + (room % 2)
+    let placed_walls: i32 = 0
+    for _ in 0u64..24u64 {
+        if placed_walls >= wall_target {
+            break
+        }
+        let wx = 2 + rng_range(mut rstate, 4u64).to_i32()
+        let wy = 2 + rng_range(mut rstate, 4u64).to_i32()
+        let idx = idx_of(wx, wy)
+        if !is_near_player(wx, wy, px, py) && tiles[idx] == Tile.Floor {
+            tiles[idx] = Tile.Wall
+            if count_reachable(tiles, px, py) >= 24 {
+                placed_walls += 1
+            } else {
+                tiles[idx] = Tile.Floor
+            }
+        }
+    }
+
+    // Place 2-3 Pits (preserving connectivity >= 20)
+    let pit_target: i32 = 2 + (if room >= 3 { 1 } else { 0 })
+    let placed_pits: i32 = 0
+    for _ in 0u64..24u64 {
+        if placed_pits >= pit_target {
+            break
+        }
+        let hx = 1 + rng_range(mut rstate, 6u64).to_i32()
+        let hy = 1 + rng_range(mut rstate, 5u64).to_i32()
+        let idx = idx_of(hx, hy)
+        if !is_near_player(hx, hy, px, py) && tiles[idx] == Tile.Floor {
+            tiles[idx] = Tile.Pit
+            if count_reachable(tiles, px, py) >= 20 {
+                placed_pits += 1
+            } else {
+                tiles[idx] = Tile.Floor
+            }
+        }
+    }
+
+    // Place 2-3 Spikes
+    let spike_target: i32 = 2 + (if room >= 2 { 1 } else { 0 })
+    let placed_spikes: i32 = 0
+    for _ in 0u64..20u64 {
+        if placed_spikes >= spike_target {
+            break
+        }
+        let sx = 1 + rng_range(mut rstate, 6u64).to_i32()
+        let sy = 1 + rng_range(mut rstate, 5u64).to_i32()
+        let idx = idx_of(sx, sy)
+        if !(sx == px && sy == py) && tiles[idx] == Tile.Floor {
+            tiles[idx] = Tile.Spikes
+            placed_spikes += 1
+        }
+    }
+
+    // Place 2-3 Cracked Floors
+    let cracked_target: i32 = 2 + (if room >= 3 { 1 } else { 0 })
+    let placed_cracked: i32 = 0
+    for _ in 0u64..20u64 {
+        if placed_cracked >= cracked_target {
+            break
+        }
+        let cx = 1 + rng_range(mut rstate, 6u64).to_i32()
+        let cy = 1 + rng_range(mut rstate, 5u64).to_i32()
+        let idx = idx_of(cx, cy)
+        if !(cx == px && cy == py) && tiles[idx] == Tile.Floor {
+            tiles[idx] = Tile.Cracked
+            placed_cracked += 1
+        }
+    }
+
+    // Place 2-3 Explosive Barrels (preserving connectivity >= 18)
+    let barrel_target: i32 = 2 + (if room >= 2 { 1 } else { 0 })
+    let placed_barrels: i32 = 0
+    for _ in 0u64..24u64 {
+        if placed_barrels >= barrel_target {
+            break
+        }
+        let bx = 1 + rng_range(mut rstate, 6u64).to_i32()
+        let by = 1 + rng_range(mut rstate, 5u64).to_i32()
+        let idx = idx_of(bx, by)
+        if !is_near_player(bx, by, px, py) && tiles[idx] == Tile.Floor {
+            tiles[idx] = Tile.Barrel
+            if count_reachable(tiles, px, py) >= 18 {
+                placed_barrels += 1
+            } else {
+                tiles[idx] = Tile.Floor
+            }
+        }
+    }
+
+    // Build escalating enemy roster for Rooms 1..=4
+    let roster: Vec<EnemyKind> = []
     if room <= 1 {
-        // Room 1: The Pitfall Hall
-        // Central pits and flanking walls: great intro to Shove-into-Pit and Lancer lines.
-        let rows = [
-            "########",
-            "#..O...#",
-            "#.#..#.#",
-            "#..OO..#",
-            "#......#",
-            "#.#..#.#",
-            "#...^..#",
-            "########",
-        ]
-        let enemies: Vec<Enemy> = [
-            make_enemy(1, .Grunt, 2, 1),
-            make_enemy(2, .Grunt, 4, 2),
-            make_enemy(3, .Lancer, 6, 4),
-        ]
-        RoomSpec {
-            name: "The Pitfall Hall"
-            tiles: parse_room_tiles(rows)
-            player_x: 3
-            player_y: 5
-            enemies: enemies
-        }
+        roster.push(.Grunt)
+        roster.push(.Grunt)
+        roster.push(.Lancer)
     } else if room == 2 {
-        // Room 2: Spike Gauntlet
-        // Spike corridors & wall chokepoints: Shove-into-Spikes, Wall-slam, and Brute redirection.
-        let rows = [
-            "########",
-            "#..^...#",
-            "#.^.#^.#",
-            "#...O..#",
-            "#.#..#.#",
-            "#..^...#",
-            "#....O.#",
-            "########",
-        ]
-        let enemies: Vec<Enemy> = [
-            make_enemy(1, .Grunt, 4, 1),
-            make_enemy(2, .Brute, 3, 2),
-            make_enemy(3, .Lancer, 6, 3),
-        ]
-        RoomSpec {
-            name: "Spike Gauntlet"
-            tiles: parse_room_tiles(rows)
-            player_x: 2
-            player_y: 6
-            enemies: enemies
+        roster.push(.Grunt)
+        roster.push(.Lancer)
+        if rng_range(mut rstate, 2u64) == 0u64 {
+            roster.push(.Brute)
+        } else {
+            roster.push(.Bomber)
         }
+    } else if room == 3 {
+        roster.push(.Grunt)
+        roster.push(.Lancer)
+        roster.push(.Brute)
+        roster.push(.Bomber)
     } else {
-        // Room 3: The Crucible
-        // Corner pits, center spikes, 4 enemies including 2 Lancers and a Brute.
-        let rows = [
-            "########",
-            "#O....O#",
-            "#..^^..#",
-            "#.#..#.#",
-            "#..^^..#",
-            "#......#",
-            "#O....O#",
-            "########",
-        ]
-        let enemies: Vec<Enemy> = [
-            make_enemy(1, .Grunt, 3, 1),
-            make_enemy(2, .Brute, 4, 1),
-            make_enemy(3, .Lancer, 1, 3),
-            make_enemy(4, .Lancer, 6, 3),
-        ]
-        RoomSpec {
-            name: "The Crucible"
-            tiles: parse_room_tiles(rows)
-            player_x: 3
-            player_y: 6
-            enemies: enemies
+        roster.push(.Brute)
+        roster.push(.Bomber)
+        roster.push(.Lancer)
+        if rng_range(mut rstate, 2u64) == 0u64 {
+            roster.push(.Brute)
+        } else {
+            roster.push(.Grunt)
         }
+    }
+
+    // Spawn each enemy on a guaranteed Floor/Cracked tile in the upper/mid arena
+    let enemies: Vec<Enemy> = []
+    let rn = roster.len()
+    for i in 0u64..rn {
+        let kind = roster[i]
+        let placed = for _ in 0u64..48u64 {
+            let ex = 1 + rng_range(mut rstate, 6u64).to_i32()
+            let ey = 1 + rng_range(mut rstate, 4u64).to_i32()
+            let idx = idx_of(ex, ey)
+            let t = tiles[idx]
+            if (t == Tile.Floor || t == Tile.Cracked) && dist_m(ex, ey, px, py) >= 2 && !has_enemy_at(enemies, ex, ey) {
+                enemies.push(make_enemy((i + 1u64).to_i32(), kind, ex, ey))
+                break true
+            }
+        } else {
+            false
+        }
+        // Deterministic fallback scan across the entire interior if random picks missed
+        if !placed {
+            for y in 1i32..7i32 {
+                if placed { break }
+                for x in 1i32..7i32 {
+                    let idx = idx_of(x, y)
+                    let t = tiles[idx]
+                    if (t == Tile.Floor || t == Tile.Cracked) && !(x == px && y == py) && !has_enemy_at(enemies, x, y) {
+                        enemies.push(make_enemy((i + 1u64).to_i32(), kind, x, y))
+                        placed = true
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    RoomSpec {
+        name: room_title(room)
+        tiles: tiles
+        player_x: px
+        player_y: py
+        enemies: enemies
     }
 }

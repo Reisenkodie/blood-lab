@@ -4,7 +4,8 @@ pub const GRID_W: i32 = 8
 pub const GRID_H: i32 = 8
 pub const MAX_AP: i32 = 3
 pub const PLAYER_MAX_HP: i32 = 6
-pub const TOTAL_ROOMS: i32 = 3
+pub const TOTAL_ROOMS: i32 = 5
+pub const DEFAULT_SEED: u64 = 2026u64
 
 @derive(Copy, Eq, Ord, Hash)
 pub enum Dir {
@@ -32,21 +33,21 @@ pub fn Dir.dy(d: Dir) -> i32 {
     }
 }
 
+pub fn Dir.opposite(d: Dir) -> Dir {
+    match d {
+        .North => .South
+        .South => .North
+        .East => .West
+        .West => .East
+    }
+}
+
 pub fn Dir.label(d: Dir) -> str {
     match d {
         .North => "N"
         .South => "S"
         .East => "E"
         .West => "W"
-    }
-}
-
-pub fn Dir.arrow(d: Dir) -> str {
-    match d {
-        .North => "^"
-        .South => "v"
-        .East => ">"
-        .West => "<"
     }
 }
 
@@ -75,6 +76,8 @@ pub enum Tile {
     Wall
     Pit
     Spikes
+    Cracked
+    Barrel
 }
 
 pub fn Tile.code(t: Tile) -> i32 {
@@ -83,6 +86,8 @@ pub fn Tile.code(t: Tile) -> i32 {
         .Wall => 1
         .Pit => 2
         .Spikes => 3
+        .Cracked => 4
+        .Barrel => 5
     }
 }
 
@@ -91,6 +96,8 @@ pub enum EnemyKind {
     Grunt
     Lancer
     Brute
+    Bomber
+    Warden
 }
 
 pub fn EnemyKind.name(k: EnemyKind) -> str {
@@ -98,6 +105,8 @@ pub fn EnemyKind.name(k: EnemyKind) -> str {
         .Grunt => "Grunt"
         .Lancer => "Lancer"
         .Brute => "Brute"
+        .Bomber => "Bomber"
+        .Warden => "Iron Warden"
     }
 }
 
@@ -106,6 +115,8 @@ pub fn EnemyKind.code(k: EnemyKind) -> i32 {
         .Grunt => 0
         .Lancer => 1
         .Brute => 2
+        .Bomber => 3
+        .Warden => 4
     }
 }
 
@@ -114,6 +125,8 @@ pub fn EnemyKind.damage(k: EnemyKind) -> i32 {
         .Grunt => 2
         .Lancer => 2
         .Brute => 3
+        .Bomber => 2
+        .Warden => 3
     }
 }
 
@@ -122,6 +135,8 @@ pub fn EnemyKind.range(k: EnemyKind) -> i32 {
         .Grunt => 1
         .Lancer => 2
         .Brute => 1
+        .Bomber => 3
+        .Warden => 2
     }
 }
 
@@ -130,6 +145,74 @@ pub fn EnemyKind.max_hp(k: EnemyKind) -> i32 {
         .Grunt => 3
         .Lancer => 2
         .Brute => 5
+        .Bomber => 3
+        .Warden => 10
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Relic {
+    HeavyBoots
+    Bloodthirst
+    SpringCoil
+    LongChain
+    BlastMaster
+    IronPlating
+}
+
+pub fn Relic.code(r: Relic) -> i32 {
+    match r {
+        .HeavyBoots => 0
+        .Bloodthirst => 1
+        .SpringCoil => 2
+        .LongChain => 3
+        .BlastMaster => 4
+        .IronPlating => 5
+    }
+}
+
+pub fn Relic.bit(r: Relic) -> u32 {
+    match r {
+        .HeavyBoots => 1u32
+        .Bloodthirst => 2u32
+        .SpringCoil => 4u32
+        .LongChain => 8u32
+        .BlastMaster => 16u32
+        .IronPlating => 32u32
+    }
+}
+
+pub fn Relic.name(r: Relic) -> str {
+    match r {
+        .HeavyBoots => "Heavy Boots"
+        .Bloodthirst => "Bloodthirst"
+        .SpringCoil => "Spring Coil"
+        .LongChain => "Long Chain"
+        .BlastMaster => "Blast Master"
+        .IronPlating => "Iron Plating"
+    }
+}
+
+pub fn Relic.desc(r: Relic) -> str {
+    match r {
+        .HeavyBoots => "Shove pushes 2 tiles instead of 1"
+        .Bloodthirst => "+1 AP on your first kill each turn"
+        .SpringCoil => "Leap costs 1 AP instead of 2"
+        .LongChain => "Grapple range +2 (up to 5 tiles)"
+        .BlastMaster => "+1 collision and barrel explosion dmg"
+        .IronPlating => "+2 Max HP and immediately heal +3 HP"
+    }
+}
+
+pub fn relic_from_code(c: i32) -> Option<Relic> {
+    match c {
+        0 => .Some(.HeavyBoots)
+        1 => .Some(.Bloodthirst)
+        2 => .Some(.SpringCoil)
+        3 => .Some(.LongChain)
+        4 => .Some(.BlastMaster)
+        5 => .Some(.IronPlating)
+        _ => .None
     }
 }
 
@@ -144,6 +227,8 @@ pub struct Enemy {
     pub alive: bool
     pub intent_dir: Dir
     pub intent_active: bool
+    pub intent_tx: i32
+    pub intent_ty: i32
 }
 
 @derive(Copy, Eq, Ord, Hash)
@@ -152,17 +237,11 @@ pub enum Action {
     Strike(Dir)
     Shove(Dir)
     Leap(Dir)
+    Grapple(Dir)
+    Guard
     EndTurn
-}
-
-pub fn Action.ap_cost(a: Action) -> i32 {
-    match a {
-        .Move(_) => 1
-        .Strike(_) => 1
-        .Shove(_) => 1
-        .Leap(_) => 2
-        .EndTurn => 0
-    }
+    Undo
+    PickUpgrade(i32)
 }
 
 @derive(Copy, Eq, Ord, Hash)
@@ -170,6 +249,7 @@ pub enum GameStatus {
     Playing
     Victory
     Defeat
+    ChooseUpgrade
 }
 
 pub fn GameStatus.code(s: GameStatus) -> i32 {
@@ -177,6 +257,7 @@ pub fn GameStatus.code(s: GameStatus) -> i32 {
         .Playing => 0
         .Victory => 1
         .Defeat => 2
+        .ChooseUpgrade => 3
     }
 }
 
@@ -187,21 +268,26 @@ pub enum CombatEvent {
     PlayerSpikeHit { dmg: i32 }
     PlayerStrike { target_id: i32, dmg: i32, killed: bool }
     PlayerShove { target_id: i32, base_dmg: i32 }
+    PlayerGrapple { target_id: i32 }
+    PlayerGuard { shield: i32 }
     ShovePitKill { target_id: i32 }
     ShoveSpikeHit { target_id: i32, dmg: i32 }
     ShoveWallBump { target_id: i32, dmg: i32 }
     ShoveEnemyBump { target_id: i32, other_id: i32, dmg: i32 }
+    BarrelDetonated { x: i32, y: i32 }
+    CrackedCollapsed { x: i32, y: i32 }
+    CounterShove { enemy_id: i32 }
     EnemyAttackPlayer { enemy_id: i32, dmg: i32 }
     EnemyFriendlyFire { attacker_id: i32, victim_id: i32, dmg: i32, killed: bool }
     RoomCleared { room: i32 }
+    UpgradePicked { relic_code: i32 }
+    TurnUndone
     GameWon { score: i32 }
     GameLost { room: i32 }
     ActionRejected
 }
 
 /// Typed effect service for observing simulation events.
-/// Pure simulation depends only on EventSink; tests/WASM provide NullSink,
-/// while the CLI can provide a logging sink.
 pub service EventSink default NullSink {
     fn emit(ev: CombatEvent);
 }
@@ -210,18 +296,56 @@ pub layer NullSink: EventSink {
     fn emit(_ev: CombatEvent) {}
 }
 
-pub struct Game {
+/// Typed effect service for providing a run's initial seed.
+pub service SeedSource default DefaultSeed {
+    fn initial_seed() -> u64;
+}
+
+pub layer DefaultSeed: SeedSource {
+    fn initial_seed() -> u64 {
+        DEFAULT_SEED
+    }
+}
+
+/// Exact start-of-turn state snapshot for Undo Turn.
+pub struct TurnSnapshot {
     pub tiles: Vec<Tile>
     pub player_x: i32
     pub player_y: i32
     pub player_hp: i32
     pub player_max_hp: i32
+    pub shield: i32
+    pub counter_shove: bool
+    pub ap: i32
+    pub kills: i32
+    pub score: i32
+    pub bloodthirst_used: bool
+    pub enemies: Vec<Enemy>
+    pub rng_state: u64
+    pub log: Vec<str>
+}
+
+pub struct Game {
+    pub seed: u64
+    pub rng_state: u64
+    pub tiles: Vec<Tile>
+    pub player_x: i32
+    pub player_y: i32
+    pub player_hp: i32
+    pub player_max_hp: i32
+    pub shield: i32
+    pub counter_shove: bool
     pub ap: i32
     pub room: i32
     pub turn: i32
     pub kills: i32
     pub score: i32
+    pub relics: u32
+    pub bloodthirst_used: bool
     pub status: GameStatus
     pub enemies: Vec<Enemy>
+    pub upgrade_choices: Vec<i32>
+    pub can_undo: bool
+    pub undo_snap: Option<TurnSnapshot>
     pub log: Vec<str>
 }

@@ -1,7 +1,32 @@
 namespace tactics
 
+pub fn parse_u64_from(s: str, start: u64) -> Option<u64> {
+    let n = s.len()
+    let i = start
+    while i < n && s.byte(i) == 32u8 {
+        i += 1u64
+    }
+    if i >= n {
+        return .None
+    }
+    let acc: u64 = 0u64
+    while i < n {
+        let ch = s.byte(i)
+        if ch < 48u8 || ch > 57u8 {
+            return .None
+        }
+        acc = acc.wrapping_mul(10u64).wrapping_add((ch - 48u8).to_u64())
+        i += 1u64
+    }
+    .Some(acc)
+}
+
 pub fn parse_command(raw: str) -> Option<Action> {
     let s = raw.trim()
+    if s == "1" { return .Some(.PickUpgrade(0)) }
+    if s == "2" { return .Some(.PickUpgrade(1)) }
+    if s == "3" { return .Some(.PickUpgrade(2)) }
+
     if s == "w" || s == "mw" || s == "m w" { return .Some(.Move(.North)) }
     if s == "s" || s == "ms" || s == "m s" { return .Some(.Move(.South)) }
     if s == "d" || s == "md" || s == "m d" { return .Some(.Move(.East)) }
@@ -22,6 +47,13 @@ pub fn parse_command(raw: str) -> Option<Action> {
     if s == "ld" || s == "l d" { return .Some(.Leap(.East)) }
     if s == "la" || s == "l a" { return .Some(.Leap(.West)) }
 
+    if s == "gw" || s == "g w" { return .Some(.Grapple(.North)) }
+    if s == "gs" || s == "g s" { return .Some(.Grapple(.South)) }
+    if s == "gd" || s == "g d" { return .Some(.Grapple(.East)) }
+    if s == "ga" || s == "g a" { return .Some(.Grapple(.West)) }
+
+    if s == "b" || s == "guard" { return .Some(.Guard) }
+    if s == "u" || s == "undo" { return .Some(.Undo) }
     if s == "e" || s == "end" { return .Some(.EndTurn) }
     .None
 }
@@ -61,8 +93,8 @@ priv fn read_line_from_buf(mut buf: std.bytes.Bytes) -> Option<str> needs { std.
     }
 }
 
-pub fn run_cli() needs { std.sys.Stdio, EventSink } fails { std.sys.IoError } {
-    let g = new_game()
+pub fn run_cli() needs { std.sys.Stdio, EventSink, SeedSource } fails { std.sys.IoError } {
+    let g = new_game_from_effect()
     let use_ansi = std.sys.Stdio.is_tty(1)
     let buf = std.bytes.Bytes.new()
 
@@ -80,9 +112,16 @@ pub fn run_cli() needs { std.sys.Stdio, EventSink } fails { std.sys.IoError } {
             break
         }
         if cmd == "r" || cmd == "restart" {
-            g = new_game()
+            g = new_game_seeded(g.seed)
             std.sys.Stdio.write_out(render_board(g, use_ansi))?
             continue
+        }
+        if cmd.starts_with("seed ") {
+            if parse_u64_from(cmd, 5u64) is .Some(new_seed) {
+                g = new_game_seeded(new_seed)
+                std.sys.Stdio.write_out(render_board(g, use_ansi))?
+                continue
+            }
         }
         if parse_command(cmd) is .Some(act) {
             let _ = apply_action(mut g, act)
@@ -90,14 +129,14 @@ pub fn run_cli() needs { std.sys.Stdio, EventSink } fails { std.sys.IoError } {
             std.sys.Stdio.write_out("Unknown command: $cmd\n")?
         }
         std.sys.Stdio.write_out(render_board(g, use_ansi))?
-        if g.status != GameStatus.Playing {
+        if g.status == GameStatus.Victory || g.status == GameStatus.Defeat {
             break
         }
     }
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    provide { NullSink } {
+    provide { NullSink, DefaultSeed } {
         run_cli()?
     }
 }

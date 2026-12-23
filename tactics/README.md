@@ -1,20 +1,20 @@
-# Blood Tactics
+# Blood Tactics (v2)
 
-An *Into the Breach*-inspired turn-based tactical grid skirmish game written in **Blood 0.0.20**, compiled to both a native terminal binary and a zero-import WebAssembly (`cdylib`) module for the browser.
+A seeded *Into the Breach*-style roguelike tactical grid skirmish game written in **Blood 0.0.20**, compiled to both a native ANSI terminal binary and a **zero-import WebAssembly (`cdylib`)** browser build.
 
-## Gameplay
+## What's in v2
 
-Battle through **3 escalating 8×8 rooms** (*The Pitfall Hall*, *Spike Gauntlet*, *The Crucible*) with **3 Action Points (AP)** per turn and **6 Max HP** (+2 HP healed between rooms):
-
-| Ability | Cost | Effect |
-|---|---:|---|
-| **Move** | 1 AP | Move 1 orthogonal tile (blocked by Walls `#`, Pits `O`, and enemies). |
-| **Strike** | 1 AP | Melee attack an adjacent enemy for **2 damage**. |
-| **Shove** | 1 AP | Hit an adjacent enemy for **1 damage** and knock them back 1 tile: **Pit `O`** = instant kill (+150 pts), **Spikes `^`** = +2 hazard dmg, **Wall `#`** or **Enemy** = +1 collision dmg (damages bumped enemy too). |
-| **Leap** | 2 AP | Jump 2 tiles orthogonally over pits, spikes, or enemies onto an open tile (cannot jump through walls). |
-| **End Turn** | 0 AP | Enemies execute their locked-in telegraphed attacks from their *current* positions, then advance and lock new telegraphs. |
-
-**Telegraphs & Friendly Fire:** Living enemies lock their attack direction before your turn (Grunts: 2 dmg melee, Lancers: 2 dmg 2-tile piercing line, Brutes: 3 dmg heavy slam). Shoving an enemy shifts their locked attack—letting you dodge or redirect enemy attacks into **friendly fire**!
+- **Seeded 5-Room Ascent + Boss:** Deterministic SplitMix64 procedural generation (with BFS connectivity checks) builds Rooms 1–4 from any `u64` seed, culminating in **Room 5: Sanctum of the Iron Warden** (10 HP boss with 2-tile charge-slam + flanking shockwave, plus Lancer & Bomber minions).
+- **6 Abilities + Undo Turn:**
+  - **Move** (1 AP), **Strike** (1 AP, 2 dmg — also detonates barrels), **Shove** (1 AP, 1 dmg + knockback into hazards/barrels/enemies), **Leap** (2 AP, jump 2 tiles over pits/spikes/barrels/enemies).
+  - **Grapple** (1 AP, range 3 orthogonal LoS): pulls an enemy 1–2 tiles toward you (into pits, spikes, or barrels!) or yanks/detonates a barrel.
+  - **Guard** (1 AP): +2 Shield until next turn and **counter-shoves** adjacent melee attackers back 1 tile.
+  - **Undo Turn** (0 AP): rewinds to the exact start-of-turn snapshot before `End Turn`.
+- **Interactive Terrain Combos:**
+  - **Explosive Barrels (`*`):** Detonate in a 3×3 blast (2 dmg + radial knockback) and **chain-react** into adjacent barrels via a bounded worklist.
+  - **Cracked Floors (`~`):** Collapse into **Pits (`O`)** when vacated or blasted!
+- **5 Enemy Archetypes:** Grunt, Lancer (2-tile piercing line), Brute (3-dmg slam), **Bomber** (telegraphed `+` cross-blast for friendly-fire setups), and **The Iron Warden** (boss).
+- **Between-Room Relic Upgrades (Choose 1 of 3):** *Heavy Boots* (Shove 2 tiles), *Bloodthirst* (+1 AP on first kill each turn), *Spring Coil* (Leap costs 1 AP), *Long Chain* (Grapple range 5), *Blast Master* (+1 collision & barrel dmg), *Iron Plating* (+2 Max HP & heal +3).
 
 ## How to Run & Play
 
@@ -24,31 +24,25 @@ cd tactics
 blood build tactics.main --release -o tactics-cli
 ./tactics-cli
 ```
-Commands: `w/a/s/d` (Move), `fw/fa/fs/fd` (Strike), `pw/pa/ps/pd` (Shove), `lw/la/ls/ld` (Leap), `e` (End Turn), `r` (Restart), `q` (Quit). Works both interactively (with ANSI color) and with piped stdin.
+Commands: `w/a/s/d` (Move), `fw..d` (Strike), `pw..d` (Shove), `lw..d` (Leap), `gw..d` (Grapple), `b` (Guard), `u` (Undo), `e` (End Turn), `1/2/3` (Relic Pick), `seed N`, `r` (Restart), `q` (Quit).
 
 ### Browser (WebAssembly `cdylib`)
 ```bash
 cd tactics
-./web/build.sh          # builds web/tactics.wasm (zero-import cdylib)
-node web/test_wasm.mjs  # verifies exports, memory, actions & invariants in Node.js
+./web/build.sh          # builds web/tactics.wasm (0 external imports)
+node web/test_wasm.mjs  # verifies seeded runs, abilities, undo & invariants in Node.js
 python3 -m http.server -d web 8080
 # open http://localhost:8080
 ```
 
-## Blood Features Showcased
+## Verification & Metrics (v1 vs v2, Blood 0.0.20, Linux x86_64)
 
-- **Typed Effects (`needs` / `provide`):** Simulation logic depends on a custom `EventSink` service (`NullSink` for headless/WASM), and CLI I/O uses `std.sys.Stdio`—verified deterministically via `std.sys.Stdio.Capture` in tests.
-- **Property-Based Testing (`verify.property` + `std.Tape`):** 120 randomized multi-step action sequences verify AP bounds, HP non-underflow, terrain legality, non-overlapping entities, and Victory/Defeat exclusivity.
-- **Built-in Model Checking (`pkg/verify`):** Exhaustively explores a bounded 4×4 tactical skirmish state machine to prove all safety invariants (`.Proved`), plus a planted pit-survival bug test confirming the checker catches regressions (`.Violated`).
-- **Zero-Import WebAssembly `cdylib`:** Uses `@export("game_*")` and `std.hot.box_new<Game>` / `try_box_take` / `box_put` / `try_box_drop` with flat `i32`/`u8` snapshot buffers and `blood_alloc` / `blood_free`.
-
-## Measured Metrics (Blood 0.0.20, Linux x86_64)
-
-| Metric | Value |
-|---|---|
-| `blood check` (cold, fresh DB) | **1,285 ms** |
-| `blood check` (warm cached) | **8 ms** |
-| `blood lint` (warm) | **8 ms** (0 findings in `tactics/`) |
-| `blood test` (12 tests: unit + 120-trial PBT + `verify` proofs) | **1,371 ms** total (PBT: 4 ms, `verify` proof: 1 ms native) |
-| Native release build (`tactics-cli`) | **1,945 ms** · **178,376 bytes** (174.2 KB) |
-| WASM `cdylib` build (`web/tactics.wasm`) | **2,031 ms** · **66,542 bytes** raw (65.0 KB) · **24,427 bytes** gzipped (23.9 KB) · **0 imports** |
+| Metric | v1 (3 static rooms) | v2 (5-room roguelike + boss) |
+|---|---:|---:|
+| `blood check` (cold, fresh DB) | 1,285 ms | **1,307 ms** |
+| `blood lint` (local `tactics/`) | 0 findings | **0 findings** |
+| `blood test` total | 1,371 ms (12 tests) | **664 ms (13 tests)** |
+| Property tests (`std.Tape`) | 120 trials (4 ms) | **220 seeds (28 ms) + 150 runs (10 ms)** |
+| `pkg/verify` model checking | 4×4 core (1 ms) | **4×4 v2: barrels, chains, cracked, guard, grapple, undo (1 ms)** |
+| Native release binary (`tactics-cli`) | 178,376 B (174.2 KB) · 1,945 ms | **215,608 B (210.6 KB) · 2,900 ms** |
+| WASM `cdylib` (`web/tactics.wasm`) | 66,542 B raw / 24,427 B gz · 0 imports | **90,841 B raw / 33,197 B gz · 0 imports** |

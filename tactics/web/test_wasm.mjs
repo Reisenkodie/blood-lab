@@ -13,118 +13,129 @@ assert.deepEqual(imports, [], "Expected zero WASM imports");
 
 const exportNames = WebAssembly.Module.exports(mod).map((x) => x.name);
 console.log("WASM exports:", exportNames.join(", "));
-for (const req of ["memory", "blood_alloc", "blood_free", "game_new", "game_free", "game_reset", "game_action", "game_snapshot", "game_log"]) {
+for (const req of [
+  "memory", "blood_alloc", "blood_free",
+  "game_new", "game_new_seeded", "game_free", "game_reset",
+  "game_action", "game_snapshot", "game_log",
+]) {
   assert.ok(exportNames.includes(req), `Missing export: ${req}`);
 }
 
 const instance = await WebAssembly.instantiate(mod, {});
 const e = instance.exports;
 
-// Allocate scratch buffers via Blood's WASM allocator
 const SNAP_WORDS = 256;
 const snapPtr = e.blood_alloc(SNAP_WORDS * 4, 16) >>> 0;
 const LOG_CAP = 2048;
 const logPtr = e.blood_alloc(LOG_CAP, 16) >>> 0;
-assert.ok(snapPtr > 0 && logPtr > 0, "Allocations must return non-null pointers");
-
-const decoder = new TextDecoder("utf-8");
+assert.ok(snapPtr > 0 && logPtr > 0);
+const dec = new TextDecoder("utf-8");
 
 function readSnap(handle) {
   const words = e.game_snapshot(handle, snapPtr, SNAP_WORDS);
-  assert.ok(words >= 139, `Expected >= 139 snapshot words, got ${words}`);
-  const view = new Int32Array(e.memory.buffer, snapPtr, words);
-  const enemyCount = view[138];
+  assert.ok(words >= 149, `Expected >= 149 snapshot words, got ${words}`);
+  const v = new Int32Array(e.memory.buffer, snapPtr, words);
+  const enemyCount = v[148];
   const enemies = [];
   for (let i = 0; i < enemyCount; i++) {
-    const b = 139 + i * 9;
+    const b = 149 + i * 11;
     enemies.push({
-      id: view[b],
-      kind: view[b + 1],
-      x: view[b + 2],
-      y: view[b + 3],
-      hp: view[b + 4],
-      maxHp: view[b + 5],
-      alive: view[b + 6] === 1,
-      intentDir: view[b + 7],
-      intentActive: view[b + 8] === 1,
+      id: v[b], kind: v[b+1], x: v[b+2], y: v[b+3],
+      hp: v[b+4], maxHp: v[b+5], alive: v[b+6] === 1,
+      intentDir: v[b+7], intentActive: v[b+8] === 1,
+      intentTx: v[b+9], intentTy: v[b+10],
     });
   }
+  const seedLo = BigInt(v[14] >>> 0);
+  const seedHi = BigInt(v[15] >>> 0);
   return {
-    px: view[0],
-    py: view[1],
-    hp: view[2],
-    maxHp: view[3],
-    ap: view[4],
-    room: view[5],
-    turn: view[6],
-    kills: view[7],
-    score: view[8],
-    status: view[9],
-    tiles: Array.from(view.slice(10, 74)),
-    telegraph: Array.from(view.slice(74, 138)),
+    px: v[0], py: v[1], hp: v[2], maxHp: v[3], ap: v[4],
+    room: v[5], turn: v[6], kills: v[7], score: v[8], status: v[9],
+    shield: v[10], counterShove: v[11] === 1, relics: v[12] >>> 0,
+    canUndo: v[13] === 1, seed: (seedHi << 32n) | seedLo,
+    upgrades: [v[16], v[17], v[18]], totalRooms: v[19],
+    tiles: Array.from(v.slice(20, 84)),
+    telegraph: Array.from(v.slice(84, 148)),
     enemies,
   };
 }
 
 function readLog(handle) {
   const len = e.game_log(handle, logPtr, LOG_CAP);
-  return decoder.decode(new Uint8Array(e.memory.buffer, logPtr, len));
+  return dec.decode(new Uint8Array(e.memory.buffer, logPtr, len));
 }
 
-// 2. Create a game and verify Room 1 initial snapshot
-const h = e.game_new();
-assert.ok(h !== 0n, "game_new must return non-zero handle");
+// 2. Seeded determinism check
+const h1 = e.game_new_seeded(4242n);
+const h2 = e.game_new_seeded(4242n);
+const s1 = readSnap(h1);
+const s2 = readSnap(h2);
+assert.equal(s1.seed, 4242n);
+assert.equal(s1.totalRooms, 5);
+assert.deepEqual(s1.tiles, s2.tiles);
+assert.equal(s1.px, s2.px);
+assert.equal(s1.py, s2.py);
+assert.equal(s1.enemies.length, 3);
+// Procedural room must contain pits (2), spikes (3), cracked (4), and barrels (5)
+assert.ok(s1.tiles.includes(2), "Expected pits in procedural room");
+assert.ok(s1.tiles.includes(3), "Expected spikes in procedural room");
+assert.ok(s1.tiles.includes(4), "Expected cracked floor in procedural room");
+assert.ok(s1.tiles.includes(5), "Expected explosive barrels in procedural room");
+assert.equal(e.game_free(h2), 1);
 
-const s0 = readSnap(h);
-assert.equal(s0.room, 1);
-assert.equal(s0.px, 3);
-assert.equal(s0.py, 5);
-assert.equal(s0.hp, 6);
-assert.equal(s0.ap, 3);
-assert.equal(s0.status, 0);
-assert.equal(s0.enemies.length, 3);
-assert.ok(readLog(h).includes("The Pitfall Hall"));
+// 3. Guard (kind=6) grants +2 shield & enables Undo
+assert.equal(s1.canUndo, false);
+assert.equal(e.game_action(h1, 6, 0), 1);
+const afterGuard = readSnap(h1);
+assert.equal(afterGuard.shield, 2);
+assert.equal(afterGuard.counterShove, true);
+assert.equal(afterGuard.ap, 2);
+assert.equal(afterGuard.canUndo, true);
 
-// 3. Move North (0, dir=0) -> (3, 4), AP 3 -> 2
-assert.equal(e.game_action(h, 0, 0), 1);
-const s1 = readSnap(h);
-assert.equal(s1.px, 3);
-assert.equal(s1.py, 4);
-assert.equal(s1.ap, 2);
+// 4. Undo (kind=7) restores exact pre-turn state
+assert.equal(e.game_action(h1, 7, 0), 1);
+const afterUndo = readSnap(h1);
+assert.equal(afterUndo.shield, 0);
+assert.equal(afterUndo.counterShove, false);
+assert.equal(afterUndo.ap, 3);
+assert.equal(afterUndo.canUndo, false);
+assert.ok(readLog(h1).includes("Rewound to start of Turn 1"));
 
-// 4. Illegal move North into Pit at (3, 3) -> rejected (0), AP unchanged
-assert.equal(e.game_action(h, 0, 0), 0);
-const s2 = readSnap(h);
-assert.equal(s2.px, 3);
-assert.equal(s2.py, 4);
-assert.equal(s2.ap, 2);
+// 5. EndTurn (kind=4) advances turn & clears shield
+assert.equal(e.game_action(h1, 6, 0), 1);
+assert.equal(e.game_action(h1, 4, 0), 1);
+const turn2 = readSnap(h1);
+assert.equal(turn2.turn, 2);
+assert.equal(turn2.shield, 0);
+assert.equal(turn2.ap, 3);
 
-// 5. Leap North over Pit (3, 3) -> lands at (3, 2), AP 2 -> 0
-assert.equal(e.game_action(h, 3, 0), 1);
-const s3 = readSnap(h);
-assert.equal(s3.px, 3);
-assert.equal(s3.py, 2);
-assert.equal(s3.ap, 0);
+// 6. Reset with a new seed (9999n)
+assert.equal(e.game_reset(h1, 9999n), 1);
+const sNew = readSnap(h1);
+assert.equal(sNew.seed, 9999n);
+assert.equal(sNew.turn, 1);
+assert.equal(sNew.room, 1);
 
-// 6. End Turn (kind=4) -> enemies move & lock telegraphs, turn -> 2, AP -> 3
-assert.equal(e.game_action(h, 4, 0), 1);
-const s4 = readSnap(h);
-assert.equal(s4.turn, 2);
-assert.equal(s4.ap, 3);
+// 7. Run 40 mixed actions (Move/Strike/Shove/Leap/Grapple/Guard/EndTurn) with 0 traps
+for (let i = 0; i < 40; i++) {
+  const kind = i % 7; // 0..6
+  const dir = i % 4;
+  e.game_action(h1, kind, dir);
+  const st = readSnap(h1);
+  assert.ok(st.ap >= 0 && st.ap <= 4);
+  assert.ok(st.hp >= 0 && st.hp <= st.maxHp);
+  assert.ok(st.shield >= 0 && st.shield <= 6);
+  if (st.status === 3) {
+    // PickUpgrade if room cleared
+    e.game_action(h1, 8, 0);
+  }
+  if (st.status === 1 || st.status === 2) break;
+}
 
-// 7. Reset game -> back to Room 1 Turn 1
-assert.equal(e.game_reset(h), 1);
-const s5 = readSnap(h);
-assert.equal(s5.room, 1);
-assert.equal(s5.turn, 1);
-assert.equal(s5.px, 3);
-assert.equal(s5.py, 5);
-assert.equal(s5.ap, 3);
-
-// 8. Free handle and scratch buffers cleanly
-assert.equal(e.game_free(h), 1);
-assert.equal(e.game_free(h), 0); // double-free safely returns false
+// 8. Clean up
+assert.equal(e.game_free(h1), 1);
+assert.equal(e.game_free(h1), 0);
 e.blood_free(snapPtr, SNAP_WORDS * 4, 16);
 e.blood_free(logPtr, LOG_CAP, 16);
 
-console.log("ALL WASM ABI TESTS PASSED (0 imports, 0 traps)!");
+console.log("ALL V2 WASM ABI TESTS PASSED (0 imports, 0 traps)!");
