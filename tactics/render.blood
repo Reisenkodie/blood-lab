@@ -1,0 +1,84 @@
+namespace tactics
+
+pub fn render_board(g: Game, use_ansi: bool) -> str {
+    let out = ""
+    let reset = if use_ansi { "\x1b[0m" } else { "" }
+    let bold = if use_ansi { "\x1b[1m" } else { "" }
+    let dim = if use_ansi { "\x1b[2m" } else { "" }
+    let red = if use_ansi { "\x1b[31m" } else { "" }
+    let green = if use_ansi { "\x1b[32m" } else { "" }
+    let yellow = if use_ansi { "\x1b[33m" } else { "" }
+    let cyan = if use_ansi { "\x1b[36m" } else { "" }
+    let magenta = if use_ansi { "\x1b[35m" } else { "" }
+    let bg_danger = if use_ansi { "\x1b[41m" } else { "" }
+
+    let spec = room_spec(g.room)
+    out.push("${bold}=== BLOOD TACTICS — Room ${g.room}/${TOTAL_ROOMS}: ${spec.name} ===${reset}\n")
+    out.push("HP: ${green}${g.player_hp}/${g.player_max_hp}${reset}  AP: ${cyan}${g.ap}/${MAX_AP}${reset}  Turn: ${g.turn}  Kills: ${g.kills}  Score: ${yellow}${g.score}${reset}\n")
+    out.push("   0 1 2 3 4 5 6 7\n")
+
+    for y in 0i32..GRID_H {
+        out.push(" $y ")
+        for x in 0i32..GRID_W {
+            let danger = telegraph_damage_at(g, x, y) > 0
+            let pre = if danger { bg_danger } else { "" }
+            if x == g.player_x && y == g.player_y {
+                out.push("${pre}${bold}${cyan}@${reset} ")
+            } else if enemy_index_at(g, x, y) is .Some(idx) {
+                let e = g.enemies[idx]
+                let ch = match e.kind {
+                    .Grunt => "G"
+                    .Lancer => "L"
+                    .Brute => "B"
+                }
+                let col = match e.kind {
+                    .Grunt => red
+                    .Lancer => magenta
+                    .Brute => yellow
+                }
+                out.push("${pre}${bold}${col}${ch}${reset} ")
+            } else {
+                let t = tile_at(g, x, y)
+                let cell = match t {
+                    .Wall => "${dim}#${reset}"
+                    .Pit => "${pre}${magenta}O${reset}"
+                    .Spikes => "${pre}${yellow}^${reset}"
+                    .Floor => if danger { "${bg_danger}!${reset}" } else { "${dim}.${reset}" }
+                }
+                out.push("${cell} ")
+            }
+        }
+        out.push("\n")
+    }
+
+    out.push("\n${bold}Enemies:${reset}\n")
+    let n = g.enemies.len()
+    for i in 0u64..n {
+        let e = g.enemies[i]
+        if !e.alive {
+            continue
+        }
+        let ename = e.kind.name()
+        let intent_str = if e.intent_active {
+            "${red}TELEGRAPH ${e.intent_dir.label()} (${e.kind.damage()} dmg, range ${e.kind.range()})${reset}"
+        } else {
+            "${dim}advancing${reset}"
+        }
+        out.push("  #${e.id} $ename (${e.x},${e.y}) HP ${e.hp}/${e.max_hp} -> ${intent_str}\n")
+    }
+
+    if g.log.len() > 0u64 {
+        out.push("\n${bold}Log:${reset}\n")
+        let ln = g.log.len()
+        for i in 0u64..ln {
+            out.push("  ${g.log[i]}\n")
+        }
+    }
+
+    match g.status {
+        .Victory => out.push("\n${bold}${green}*** VICTORY! Score: ${g.score} ***${reset}\n")
+        .Defeat => out.push("\n${bold}${red}*** DEFEAT in Room ${g.room}. Score: ${g.score} ***${reset}\n")
+        .Playing => out.push("\nCommands: [w/a/s/d] Move(1) | [fw/fa/fs/fd] Strike(1) | [pw/pa/ps/pd] Shove(1) | [lw/la/ls/ld] Leap(2) | [e] End | [r] Restart | [q] Quit\n> ")
+    }
+    out
+}

@@ -1,0 +1,376 @@
+namespace tactics
+
+/// Helper to build a custom minimal test arena for deterministic combat tests.
+priv fn test_arena(rows: [str], px: i32, py: i32, move enemies: Vec<Enemy>) -> Game {
+    let g = Game {
+        tiles: parse_room_tiles(rows)
+        player_x: px
+        player_y: py
+        player_hp: PLAYER_MAX_HP
+        player_max_hp: PLAYER_MAX_HP
+        ap: MAX_AP
+        room: 1
+        turn: 1
+        kills: 0
+        score: 0
+        status: GameStatus.Playing
+        enemies: enemies
+        log: []
+    }
+    lock_intents(mut g)
+    g
+}
+
+priv fn assert_invariants(g: Game) needs { std.test.Asserts } {
+    assert g.ap >= 0 && g.ap <= MAX_AP
+    assert g.player_hp >= 0 && g.player_hp <= g.player_max_hp
+    assert in_bounds(g.player_x, g.player_y)
+    let pt = tile_at(g, g.player_x, g.player_y)
+    assert pt != Tile.Wall && pt != Tile.Pit
+
+    if g.status == GameStatus.Defeat {
+        assert g.player_hp == 0
+    }
+    if g.status == GameStatus.Victory {
+        assert g.player_hp > 0
+        assert g.room == TOTAL_ROOMS
+        assert living_enemy_count(g) == 0
+    }
+
+    let n = g.enemies.len()
+    for i in 0u64..n {
+        let e = g.enemies[i]
+        if e.alive {
+            assert e.hp > 0 && e.hp <= e.max_hp
+            assert in_bounds(e.x, e.y)
+            let et = tile_at(g, e.x, e.y)
+            assert et != Tile.Wall && et != Tile.Pit
+            assert !(e.x == g.player_x && e.y == g.player_y)
+            for j in (i + 1u64)..n {
+                let o = g.enemies[j]
+                if o.alive {
+                    assert !(e.x == o.x && e.y == o.y)
+                }
+            }
+        } else {
+            assert e.hp == 0
+        }
+    }
+}
+
+test "initial room state and movement blocking" {
+    provide { NullSink } {
+        let g = new_game()
+        assert g.room == 1
+        assert g.ap == 3
+        assert g.player_hp == 6
+        assert living_enemy_count(g) == 3
+        assert_invariants(g)
+
+        // Move East from (3,5) into (4,5) -> legal
+        assert apply_action(mut g, .Move(.East))
+        assert g.player_x == 4 && g.player_y == 5
+        assert g.ap == 2
+
+        // Move East from (4,5) into Wall at (5,5) -> blocked
+        assert !apply_action(mut g, .Move(.East))
+        assert g.player_x == 4 && g.player_y == 5
+        assert g.ap == 2
+        assert_invariants(g)
+    }
+}
+
+test "shove into pit is instant kill with bonus score" {
+    provide { NullSink } {
+        let rows = [
+            "########",
+            "#......#",
+            "#..O...#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "########",
+        ]
+        // Brute has 5 HP; shoving North into Pit at (3,2) kills it instantly!
+        let enemies: Vec<Enemy> = [
+            make_enemy(1, .Brute, 3, 3),
+            make_enemy(2, .Grunt, 6, 6),
+        ]
+        let g = test_arena(rows, 3, 4, move enemies)
+        assert apply_action(mut g, .Shove(.North))
+        assert !g.enemies[0u64].alive
+        assert g.enemies[0u64].hp == 0
+        assert g.kills == 1
+        assert g.score == 150
+        assert_invariants(g)
+    }
+}
+
+test "shove onto spikes deals 1 base + 2 hazard damage" {
+    provide { NullSink } {
+        let rows = [
+            "########",
+            "#......#",
+            "#..^...#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "########",
+        ]
+        // Grunt has 3 HP -> 1 base + 2 spikes = 3 dmg = killed!
+        let enemies: Vec<Enemy> = [
+            make_enemy(1, .Grunt, 3, 3),
+            make_enemy(2, .Grunt, 6, 6),
+        ]
+        let g = test_arena(rows, 3, 4, move enemies)
+        assert apply_action(mut g, .Shove(.North))
+        assert !g.enemies[0u64].alive
+        assert g.kills == 1
+        assert g.score == 150
+        assert_invariants(g)
+    }
+}
+
+test "shove into wall and into another enemy deals collision damage" {
+    provide { NullSink } {
+        let rows = [
+            "########",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "########",
+        ]
+        // Brute (5 HP) at (2,1) against top wall; Grunt (3 HP) at (4,3) next to Lancer (2 HP) at (5,3)
+        let enemies: Vec<Enemy> = [
+            make_enemy(1, .Brute, 2, 1),
+            make_enemy(2, .Grunt, 4, 3),
+            make_enemy(3, .Lancer, 5, 3),
+        ]
+        let g = test_arena(rows, 2, 2, move enemies)
+        // Wall slam: 1 base + 1 wall = 2 dmg -> Brute goes 5 -> 3 HP
+        assert apply_action(mut g, .Shove(.North))
+        assert g.enemies[0u64].hp == 3
+        assert g.enemies[0u64].x == 2 && g.enemies[0u64].y == 1
+
+        // Reposition to (3,3) and shove Grunt East into Lancer
+        g.player_x = 3
+        g.player_y = 3
+        g.ap = 3
+        assert apply_action(mut g, .Shove(.East))
+        // Grunt: 3 - 1 base - 1 bump = 1 HP; Lancer: 2 - 1 bump = 1 HP
+        assert g.enemies[1u64].hp == 1
+        assert g.enemies[2u64].hp == 1
+        assert_invariants(g)
+    }
+}
+
+test "leap jumps over pits and enemies but not walls" {
+    provide { NullSink } {
+        let rows = [
+            "########",
+            "#......#",
+            "#..O...#",
+            "#.#....#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "########",
+        ]
+        let enemies: Vec<Enemy> = [make_enemy(1, .Grunt, 4, 3)]
+        let g = test_arena(rows, 3, 3, move enemies)
+
+        // Leap North over Pit at (3,2) -> lands at (3,1)
+        assert apply_action(mut g, .Leap(.North))
+        assert g.player_x == 3 && g.player_y == 1
+        assert g.ap == 1
+
+        // Reset to (3,3) and try leaping West through Wall at (2,3) -> rejected
+        g.player_x = 3
+        g.player_y = 3
+        g.ap = 3
+        assert !apply_action(mut g, .Leap(.West))
+
+        // Leap East over Grunt at (4,3) -> lands at (5,3)
+        assert apply_action(mut g, .Leap(.East))
+        assert g.player_x == 5 && g.player_y == 3
+        assert_invariants(g)
+    }
+}
+
+test "telegraphed enemy attack can be redirected into friendly fire" {
+    provide { NullSink } {
+        let rows = [
+            "########",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "########",
+        ]
+        // Brute at (3,3) locks telegraph South onto player at (3,4).
+        // Lancer (2 HP) stands at (4,4).
+        // Player steps East? Better: Brute at (3,3) telegraphs East onto player at (4,3),
+        // then player shoves Brute South so Brute at (3,4) swings East into Lancer at (4,4)!
+        let enemies: Vec<Enemy> = [
+            make_enemy(1, .Brute, 3, 3),
+            make_enemy(2, .Lancer, 4, 4),
+        ]
+        let g = test_arena(rows, 4, 3, move enemies)
+        assert g.enemies[0u64].intent_active
+        assert g.enemies[0u64].intent_dir == Dir.East
+        assert telegraph_damage_at(g, 4, 3) == 5 // Brute (3) + Lancer (2)
+
+        // Move North to (4,2), West to (3,2), Shove Brute South to (3,4)!
+        assert apply_action(mut g, .Move(.North))
+        assert apply_action(mut g, .Move(.West))
+        assert apply_action(mut g, .Shove(.South))
+        assert g.enemies[0u64].x == 3 && g.enemies[0u64].y == 4
+        // Brute's locked East telegraph now aims at (4,4) where Lancer stands!
+        assert telegraph_damage_at(g, 4, 4) == 3
+
+        assert apply_action(mut g, .EndTurn)
+        // Lancer (2 HP) takes 3 dmg from Brute's friendly fire and dies!
+        assert !g.enemies[1u64].alive
+        assert g.player_hp == PLAYER_MAX_HP
+        assert_invariants(g)
+    }
+}
+
+test "clearing room 3 triggers victory and defeat triggers at 0 hp" {
+    provide { NullSink } {
+        let rows = [
+            "########",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "########",
+        ]
+        let enemies: Vec<Enemy> = [make_enemy(1, .Lancer, 3, 2)]
+        let g = test_arena(rows, 3, 3, move enemies)
+        g.room = TOTAL_ROOMS
+        // Strike kills 2-HP Lancer -> Victory!
+        assert apply_action(mut g, .Strike(.North))
+        assert g.status == GameStatus.Victory
+        assert_invariants(g)
+
+        // Defeat test: player at 2 HP steps on spikes
+        let srows = [
+            "########",
+            "#..^...#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "########",
+        ]
+        let enemies2: Vec<Enemy> = [make_enemy(1, .Grunt, 6, 6)]
+        let g2 = test_arena(srows, 3, 2, move enemies2)
+        g2.player_hp = 2
+        assert apply_action(mut g2, .Move(.North))
+        assert g2.status == GameStatus.Defeat
+        assert g2.player_hp == 0
+        assert_invariants(g2)
+    }
+}
+
+test "cli runs cleanly via Stdio.Capture with piped commands" {
+    provide { std.sys.Stdio.Capture, NullSink } {
+        std.sys.Stdio.Capture.feed_text("d\ne\nq\n")
+        run_cli()?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("BLOOD TACTICS")
+        assert out.contains("The Pitfall Hall")
+        assert out.contains("Turn 2")
+        assert out.contains("Goodbye!")
+    }
+}
+
+test "property: random action sequences preserve all game invariants" {
+    verify.property(seed: 2026, trials: 120) { mut t =>
+        provide { NullSink } {
+            let g = new_game()
+            let steps = t.uint_span(5u64, 30u64)
+            let ok = true
+            for _ in 0u64..steps {
+                if g.status != GameStatus.Playing {
+                    break
+                }
+                let kind = t.pick(5u64)
+                let dcode = t.pick(4u64).to_i32()
+                let dir = dir_from_code(dcode) ?? Dir.North
+                let act = if kind == 0u64 {
+                    Action.Move(dir)
+                } else if kind == 1u64 {
+                    Action.Strike(dir)
+                } else if kind == 2u64 {
+                    Action.Shove(dir)
+                } else if kind == 3u64 {
+                    Action.Leap(dir)
+                } else {
+                    Action.EndTurn
+                }
+                let _ = apply_action(mut g, act)
+
+                // Check core invariants after every single step
+                if g.ap < 0 || g.ap > MAX_AP { ok = false }
+                if g.player_hp < 0 || g.player_hp > g.player_max_hp { ok = false }
+                if !in_bounds(g.player_x, g.player_y) { ok = false }
+                let pt = tile_at(g, g.player_x, g.player_y)
+                if pt == Tile.Wall || pt == Tile.Pit { ok = false }
+                if g.status == GameStatus.Defeat && g.player_hp != 0 { ok = false }
+                if g.status == GameStatus.Victory && (g.player_hp <= 0 || living_enemy_count(g) != 0) { ok = false }
+                let n = g.enemies.len()
+                for i in 0u64..n {
+                    let e = g.enemies[i]
+                    if e.alive {
+                        let et = tile_at(g, e.x, e.y)
+                        if e.hp <= 0 || et == Tile.Wall || et == Tile.Pit { ok = false }
+                        if e.x == g.player_x && e.y == g.player_y { ok = false }
+                    } else if e.hp != 0 {
+                        ok = false
+                    }
+                }
+                if !ok {
+                    break
+                }
+            }
+            ok
+        }
+    }
+}
+
+test "all three rooms spawn in valid states" {
+    provide { NullSink } {
+        for r in 1i32..=TOTAL_ROOMS {
+            let spec = room_spec(r)
+            let g = Game {
+                tiles: spec.tiles
+                player_x: spec.player_x
+                player_y: spec.player_y
+                player_hp: PLAYER_MAX_HP
+                player_max_hp: PLAYER_MAX_HP
+                ap: MAX_AP
+                room: r
+                turn: 1
+                kills: 0
+                score: 0
+                status: GameStatus.Playing
+                enemies: spec.enemies
+                log: []
+            }
+            lock_intents(mut g)
+            assert_invariants(g)
+        }
+    }
+}

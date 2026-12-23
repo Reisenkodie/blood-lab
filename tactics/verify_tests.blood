@@ -1,0 +1,285 @@
+namespace tactics
+
+// Bounded 4x4 tactical skirmish state machine for exhaustive model checking with pkg/verify.
+//
+// Layout (4x4):
+//   (0,0) Wall   (1,0) Floor  (2,0) Pit    (3,0) Wall
+//   (0,1) Floor  (1,1) Floor  (2,1) Floor  (3,1) Spikes
+//   (0,2) Floor  (1,2) Floor  (2,2) Floor  (3,2) Floor
+//   (0,3) Wall   (1,3) Floor  (2,3) Floor  (3,3) Wall
+//
+// Proves across EVERY reachable state:
+//   1. AP stays in 0..=3
+//   2. Player and enemy HP never underflow; dead enemy always has HP == 0
+//   3. Neither player nor living enemy ever stands on a Wall or Pit
+//   4. Player and living enemy never overlap
+//   5. Shoving an enemy into a Pit always kills them
+//   6. Victory and Defeat are mutually exclusive
+
+@derive(Eq, Ord, Hash, Copy)
+priv struct SkirmishState {
+    pub px: i8
+    pub py: i8
+    pub php: i8
+    pub ap: i8
+    pub ex: i8
+    pub ey: i8
+    pub ehp: i8
+    pub ealive: bool
+    pub status: u8 // 0=Playing, 1=Victory, 2=Defeat
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum SkirmishAct {
+    MoveN
+    MoveS
+    MoveE
+    MoveW
+    StrikeN
+    StrikeS
+    StrikeE
+    StrikeW
+    ShoveN
+    ShoveS
+    ShoveE
+    ShoveW
+    EndTurn
+}
+
+@derive(Copy)
+priv struct SkirmishModel {
+    pub allow_pit_survive_bug: bool
+}
+
+priv fn mini_tile(x: i8, y: i8) -> u8 {
+    // 0=Floor, 1=Wall, 2=Pit, 3=Spikes
+    if x < 0i8 || x > 3i8 || y < 0i8 || y > 3i8 {
+        return 1u8
+    }
+    if (x == 0i8 && y == 0i8) || (x == 3i8 && y == 0i8) || (x == 0i8 && y == 3i8) || (x == 3i8 && y == 3i8) {
+        return 1u8
+    }
+    if x == 2i8 && y == 0i8 {
+        return 2u8
+    }
+    if x == 3i8 && y == 1i8 {
+        return 3u8
+    }
+    0u8
+}
+
+priv fn act_delta(a: SkirmishAct) -> (i8, i8) {
+    match a {
+        .MoveN | .StrikeN | .ShoveN => (0i8, -1i8)
+        .MoveS | .StrikeS | .ShoveS => (0i8, 1i8)
+        .MoveE | .StrikeE | .ShoveE => (1i8, 0i8)
+        .MoveW | .StrikeW | .ShoveW => (-1i8, 0i8)
+        .EndTurn => (0i8, 0i8)
+    }
+}
+
+impl verify.Model<SkirmishState, SkirmishAct> for SkirmishModel {
+    fn init(_m: Self, mut out: Vec<SkirmishState>) {
+        out.push(SkirmishState {
+            px: 1i8
+            py: 2i8
+            php: 4i8
+            ap: 3i8
+            ex: 2i8
+            ey: 1i8
+            ehp: 3i8
+            ealive: true
+            status: 0u8
+        })
+    }
+
+    fn actions(_m: Self, s: SkirmishState, mut out: Vec<SkirmishAct>) {
+        if s.status != 0u8 {
+            return
+        }
+        if s.ap > 0i8 {
+            out.push(.MoveN)
+            out.push(.MoveS)
+            out.push(.MoveE)
+            out.push(.MoveW)
+            out.push(.StrikeN)
+            out.push(.StrikeS)
+            out.push(.StrikeE)
+            out.push(.StrikeW)
+            out.push(.ShoveN)
+            out.push(.ShoveS)
+            out.push(.ShoveE)
+            out.push(.ShoveW)
+        }
+        out.push(.EndTurn)
+    }
+
+    fn step(m: Self, s: SkirmishState, a: SkirmishAct) -> Option<SkirmishState> {
+        if s.status != 0u8 {
+            return .None
+        }
+        let next = s
+        match a {
+            .MoveN | .MoveS | .MoveE | .MoveW => {
+                if next.ap < 1i8 { return .None }
+                let (dx, dy) = act_delta(a)
+                let nx = next.px + dx
+                let ny = next.py + dy
+                let t = mini_tile(nx, ny)
+                if t == 1u8 || t == 2u8 { return .None }
+                if next.ealive && nx == next.ex && ny == next.ey { return .None }
+                next.px = nx
+                next.py = ny
+                next.ap -= 1i8
+                if t == 3u8 {
+                    let hp = next.php - 2i8
+                    if hp <= 0i8 {
+                        next.php = 0i8
+                        next.status = 2u8
+                    } else {
+                        next.php = hp
+                    }
+                }
+                .Some(next)
+            }
+            .StrikeN | .StrikeS | .StrikeE | .StrikeW => {
+                if next.ap < 1i8 { return .None }
+                let (dx, dy) = act_delta(a)
+                let tx = next.px + dx
+                let ty = next.py + dy
+                if !next.ealive || tx != next.ex || ty != next.ey { return .None }
+                next.ap -= 1i8
+                let hp = next.ehp - 2i8
+                if hp <= 0i8 {
+                    next.ehp = 0i8
+                    next.ealive = false
+                    next.status = 1u8
+                } else {
+                    next.ehp = hp
+                }
+                .Some(next)
+            }
+            .ShoveN | .ShoveS | .ShoveE | .ShoveW => {
+                if next.ap < 1i8 { return .None }
+                let (dx, dy) = act_delta(a)
+                let tx = next.px + dx
+                let ty = next.py + dy
+                if !next.ealive || tx != next.ex || ty != next.ey { return .None }
+                next.ap -= 1i8
+                let hp1 = next.ehp - 1i8
+                if hp1 <= 0i8 {
+                    next.ehp = 0i8
+                    next.ealive = false
+                    next.status = 1u8
+                    return .Some(next)
+                }
+                next.ehp = hp1
+                let kx = tx + dx
+                let ky = ty + dy
+                let kt = mini_tile(kx, ky)
+                if kt == 2u8 {
+                    // Pit!
+                    next.ex = kx
+                    next.ey = ky
+                    if !m.allow_pit_survive_bug {
+                        next.ehp = 0i8
+                        next.ealive = false
+                        next.status = 1u8
+                    }
+                } else if kt == 1u8 {
+                    // Wall bump +1
+                    let hp2 = next.ehp - 1i8
+                    if hp2 <= 0i8 {
+                        next.ehp = 0i8
+                        next.ealive = false
+                        next.status = 1u8
+                    } else {
+                        next.ehp = hp2
+                    }
+                } else if kt == 3u8 {
+                    // Spikes +2
+                    next.ex = kx
+                    next.ey = ky
+                    let hp2 = next.ehp - 2i8
+                    if hp2 <= 0i8 {
+                        next.ehp = 0i8
+                        next.ealive = false
+                        next.status = 1u8
+                    } else {
+                        next.ehp = hp2
+                    }
+                } else {
+                    next.ex = kx
+                    next.ey = ky
+                }
+                .Some(next)
+            }
+            .EndTurn => {
+                // Enemy deals 2 dmg if adjacent to player
+                if next.ealive {
+                    let dx = if next.ex > next.px { next.ex - next.px } else { next.px - next.ex }
+                    let dy = if next.ey > next.py { next.ey - next.py } else { next.py - next.ey }
+                    if dx + dy == 1i8 {
+                        let hp = next.php - 2i8
+                        if hp <= 0i8 {
+                            next.php = 0i8
+                            next.status = 2u8
+                        } else {
+                            next.php = hp
+                        }
+                    }
+                }
+                if next.status == 0u8 {
+                    next.ap = 3i8
+                }
+                .Some(next)
+            }
+        }
+    }
+
+    fn check(_m: Self, s: SkirmishState, mut broken: Vec<verify.FailureId>) {
+        if s.ap < 0i8 || s.ap > 3i8 {
+            broken.push(verify.FailureId.invariant("tactics", .Custom("ap_out_of_range")))
+        }
+        if s.php < 0i8 || s.ehp < 0i8 {
+            broken.push(verify.FailureId.invariant("tactics", .Custom("hp_underflow")))
+        }
+        if !s.ealive && s.ehp != 0i8 {
+            broken.push(verify.FailureId.invariant("tactics", .Custom("dead_enemy_nonzero_hp")))
+        }
+        let pt = mini_tile(s.px, s.py)
+        if pt == 1u8 || pt == 2u8 {
+            broken.push(verify.FailureId.invariant("tactics", .Custom("player_on_wall_or_pit")))
+        }
+        if s.ealive {
+            let et = mini_tile(s.ex, s.ey)
+            if et == 1u8 {
+                broken.push(verify.FailureId.invariant("tactics", .Custom("enemy_on_wall")))
+            }
+            if et == 2u8 {
+                broken.push(verify.FailureId.invariant("tactics", .Custom("enemy_survived_pit")))
+            }
+            if s.px == s.ex && s.py == s.ey {
+                broken.push(verify.FailureId.invariant("tactics", .Custom("entity_overlap")))
+            }
+        }
+        if s.status == 1u8 && (s.php <= 0i8 || s.ealive) {
+            broken.push(verify.FailureId.invariant("tactics", .Custom("invalid_victory")))
+        }
+        if s.status == 2u8 && s.php != 0i8 {
+            broken.push(verify.FailureId.invariant("tactics", .Custom("invalid_defeat")))
+        }
+    }
+}
+
+test "verify: bounded tactical skirmish satisfies all safety invariants" {
+    let sp = verify.spec<SkirmishModel, SkirmishState, SkirmishAct>(SkirmishModel { allow_pit_survive_bug: false })
+    let explored = sp.try_explore(.{ name: "tactics_skirmish", deadlock: false })
+    assert explored.verdict is .Proved { .. }
+}
+
+test "verify: planted pit-survival bug is caught by model checker" {
+    let sp = verify.spec<SkirmishModel, SkirmishState, SkirmishAct>(SkirmishModel { allow_pit_survive_bug: true })
+    let explored = sp.try_explore(.{ name: "tactics_skirmish_buggy", deadlock: false })
+    assert explored.verdict is .Violated { .. }
+}

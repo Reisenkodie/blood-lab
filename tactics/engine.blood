@@ -1,0 +1,498 @@
+namespace tactics
+
+pub fn in_bounds(x: i32, y: i32) -> bool {
+    x >= 0 && x < GRID_W && y >= 0 && y < GRID_H
+}
+
+pub fn tile_at(g: Game, x: i32, y: i32) -> Tile {
+    if !in_bounds(x, y) {
+        return Tile.Wall
+    }
+    let idx = (y * GRID_W + x).to_u64()
+    g.tiles.get_cloned(idx) ?? Tile.Wall
+}
+
+pub fn enemy_index_at(g: Game, x: i32, y: i32) -> Option<u64> {
+    let n = g.enemies.len()
+    for i in 0u64..n {
+        let e = g.enemies[i]
+        if e.alive && e.x == x && e.y == y {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn living_enemy_count(g: Game) -> i32 {
+    let n = g.enemies.len()
+    let count: i32 = 0
+    for i in 0u64..n {
+        if g.enemies[i].alive {
+            count += 1
+        }
+    }
+    count
+}
+
+priv fn push_log(mut g: Game, msg: str) {
+    if g.log.len() >= 6u64 {
+        let next: Vec<str> = []
+        let n = g.log.len()
+        for i in 1u64..n {
+            next.push(g.log[i].clone())
+        }
+        g.log = next
+    }
+    g.log.push(msg.clone())
+}
+
+priv fn abs_i32(v: i32) -> i32 {
+    if v < 0 { 0 - v } else { v }
+}
+
+/// Returns whether enemy e at its current position has a clear attack line
+/// onto (tx, ty) along some direction within its range (blocked by walls).
+pub fn line_of_attack(g: Game, e: Enemy, tx: i32, ty: i32) -> Option<Dir> {
+    let range = e.kind.range()
+    let dirs = [Dir.North, Dir.South, Dir.East, Dir.West]
+    for di in 0u64..4u64 {
+        let d = dirs[di]
+        let dx = d.dx()
+        let dy = d.dy()
+        let step: i32 = 1
+        while step <= range {
+            let cx = e.x + dx * step
+            let cy = e.y + dy * step
+            let t = tile_at(g, cx, cy)
+            if t == Tile.Wall {
+                break
+            }
+            if cx == tx && cy == ty {
+                return .Some(d)
+            }
+            step += 1
+        }
+    }
+    .None
+}
+
+/// Returns total telegraphed damage aimed at tile (tx, ty) by all living enemies.
+pub fn telegraph_damage_at(g: Game, tx: i32, ty: i32) -> i32 {
+    let total: i32 = 0
+    let n = g.enemies.len()
+    for i in 0u64..n {
+        let e = g.enemies[i]
+        if !e.alive || !e.intent_active {
+            continue
+        }
+        let dx = e.intent_dir.dx()
+        let dy = e.intent_dir.dy()
+        let range = e.kind.range()
+        let step: i32 = 1
+        while step <= range {
+            let cx = e.x + dx * step
+            let cy = e.y + dy * step
+            if tile_at(g, cx, cy) == Tile.Wall {
+                break
+            }
+            if cx == tx && cy == ty {
+                total += e.kind.damage()
+                break
+            }
+            step += 1
+        }
+    }
+    total
+}
+
+/// Locks in each living enemy's telegraphed intent for the upcoming turn.
+pub fn lock_intents(mut g: Game) {
+    let n = g.enemies.len()
+    for i in 0u64..n {
+        let e = g.enemies[i]
+        if !e.alive {
+            continue
+        }
+        if line_of_attack(g, e, g.player_x, g.player_y) is .Some(d) {
+            e.intent_dir = d
+            e.intent_active = true
+        } else {
+            e.intent_active = false
+        }
+        g.enemies[i] = e
+    }
+}
+
+priv fn load_room(mut g: Game, room: i32, heal_player: bool) {
+    let spec = room_spec(room)
+    g.tiles = spec.tiles
+    g.player_x = spec.player_x
+    g.player_y = spec.player_y
+    if heal_player {
+        let next_hp = g.player_hp + 2
+        g.player_hp = if next_hp > g.player_max_hp { g.player_max_hp } else { next_hp }
+    }
+    g.ap = MAX_AP
+    g.room = room
+    g.enemies = spec.enemies
+    lock_intents(mut g)
+    push_log(mut g, "Entered Room $room: ${spec.name}")
+}
+
+pub fn new_game() -> Game {
+    let g = Game {
+        tiles: []
+        player_x: 1
+        player_y: 1
+        player_hp: PLAYER_MAX_HP
+        player_max_hp: PLAYER_MAX_HP
+        ap: MAX_AP
+        room: 1
+        turn: 1
+        kills: 0
+        score: 0
+        status: GameStatus.Playing
+        enemies: []
+        log: []
+    }
+    load_room(mut g, 1, false)
+    g
+}
+
+priv fn damage_enemy(mut g: Game, idx: u64, dmg: i32, bonus_score: i32) -> bool {
+    let e = g.enemies[idx]
+    if !e.alive {
+        return false
+    }
+    let next_hp = e.hp - dmg
+    if next_hp <= 0 {
+        e.hp = 0
+        e.alive = false
+        e.intent_active = false
+        g.enemies[idx] = e
+        g.kills += 1
+        g.score += 100 + bonus_score
+        true
+    } else {
+        e.hp = next_hp
+        g.enemies[idx] = e
+        false
+    }
+}
+
+priv fn damage_player(mut g: Game, dmg: i32) needs { EventSink } {
+    let next_hp = g.player_hp - dmg
+    if next_hp <= 0 {
+        g.player_hp = 0
+        g.status = GameStatus.Defeat
+        EventSink.emit(.GameLost { room: g.room })
+        push_log(mut g, "Defeated in Room ${g.room}!")
+    } else {
+        g.player_hp = next_hp
+    }
+}
+
+priv fn check_room_clear(mut g: Game) needs { EventSink } {
+    if g.status != GameStatus.Playing {
+        return
+    }
+    if living_enemy_count(g) == 0 {
+        g.score += 200
+        EventSink.emit(.RoomCleared { room: g.room })
+        if g.room >= TOTAL_ROOMS {
+            g.score += 500
+            g.status = GameStatus.Victory
+            EventSink.emit(.GameWon { score: g.score })
+            push_log(mut g, "VICTORY! All rooms cleared. Final score: ${g.score}")
+        } else {
+            push_log(mut g, "Room ${g.room} cleared! +200 pts, +2 HP.")
+            load_room(mut g, g.room + 1, true)
+        }
+    }
+}
+
+priv fn can_enemy_step_to(g: Game, x: i32, y: i32) -> bool {
+    if !in_bounds(x, y) {
+        return false
+    }
+    let t = tile_at(g, x, y)
+    if t == Tile.Wall || t == Tile.Pit || t == Tile.Spikes {
+        return false
+    }
+    if x == g.player_x && y == g.player_y {
+        return false
+    }
+    if enemy_index_at(g, x, y) is .Some(_) {
+        return false
+    }
+    true
+}
+
+priv fn move_enemies_toward_player(mut g: Game) {
+    let n = g.enemies.len()
+    for i in 0u64..n {
+        let e = g.enemies[i]
+        if !e.alive {
+            continue
+        }
+        if line_of_attack(g, e, g.player_x, g.player_y) is .Some(_) {
+            continue
+        }
+        let best_x = e.x
+        let best_y = e.y
+        let best_dist = abs_i32(e.x - g.player_x) + abs_i32(e.y - g.player_y)
+        let dirs = [Dir.North, Dir.South, Dir.East, Dir.West]
+        for di in 0u64..4u64 {
+            let d = dirs[di]
+            let nx = e.x + d.dx()
+            let ny = e.y + d.dy()
+            if can_enemy_step_to(g, nx, ny) {
+                let dist = abs_i32(nx - g.player_x) + abs_i32(ny - g.player_y)
+                if dist < best_dist {
+                    best_dist = dist
+                    best_x = nx
+                    best_y = ny
+                }
+            }
+        }
+        e.x = best_x
+        e.y = best_y
+        g.enemies[i] = e
+    }
+}
+
+priv fn execute_enemy_attacks(mut g: Game) needs { EventSink } {
+    let n = g.enemies.len()
+    for i in 0u64..n {
+        if g.status != GameStatus.Playing {
+            break
+        }
+        let e = g.enemies[i]
+        if !e.alive || !e.intent_active {
+            continue
+        }
+        let dx = e.intent_dir.dx()
+        let dy = e.intent_dir.dy()
+        let range = e.kind.range()
+        let dmg = e.kind.damage()
+        let ename = e.kind.name()
+        let step: i32 = 1
+        while step <= range {
+            let cx = e.x + dx * step
+            let cy = e.y + dy * step
+            if tile_at(g, cx, cy) == Tile.Wall {
+                break
+            }
+            if cx == g.player_x && cy == g.player_y {
+                EventSink.emit(.EnemyAttackPlayer { enemy_id: e.id, dmg: dmg })
+                push_log(mut g, "$ename #${e.id} hits you for $dmg dmg!")
+                damage_player(mut g, dmg)
+                if g.status != GameStatus.Playing {
+                    break
+                }
+            } else if enemy_index_at(g, cx, cy) is .Some(vidx) {
+                let victim = g.enemies[vidx]
+                let vname = victim.kind.name()
+                let killed = damage_enemy(mut g, vidx, dmg, 50)
+                EventSink.emit(.EnemyFriendlyFire {
+                    attacker_id: e.id
+                    victim_id: victim.id
+                    dmg: dmg
+                    killed: killed
+                })
+                if killed {
+                    push_log(mut g, "Friendly fire! $ename #${e.id} kills $vname #${victim.id}! (+50)")
+                } else {
+                    push_log(mut g, "Friendly fire! $ename #${e.id} hits $vname #${victim.id} for $dmg!")
+                }
+            }
+            step += 1
+        }
+    }
+}
+
+/// Applies one player action. Returns true if the action was legal and executed.
+pub fn apply_action(mut g: Game, act: Action) -> bool needs { EventSink } {
+    if g.status != GameStatus.Playing {
+        EventSink.emit(.ActionRejected)
+        return false
+    }
+    let cost = act.ap_cost()
+    if g.ap < cost {
+        EventSink.emit(.ActionRejected)
+        push_log(mut g, "Not enough AP (need $cost, have ${g.ap}).")
+        return false
+    }
+
+    match act {
+        .Move(d) => {
+            let nx = g.player_x + d.dx()
+            let ny = g.player_y + d.dy()
+            let t = tile_at(g, nx, ny)
+            if t == Tile.Wall || t == Tile.Pit {
+                EventSink.emit(.ActionRejected)
+                push_log(mut g, "Blocked by terrain.")
+                return false
+            }
+            if enemy_index_at(g, nx, ny) is .Some(_) {
+                EventSink.emit(.ActionRejected)
+                push_log(mut g, "Tile occupied by an enemy.")
+                return false
+            }
+            g.player_x = nx
+            g.player_y = ny
+            g.ap -= cost
+            EventSink.emit(.PlayerMoved { x: nx, y: ny })
+            if t == Tile.Spikes {
+                EventSink.emit(.PlayerSpikeHit { dmg: 2 })
+                push_log(mut g, "Stepped on spikes! -2 HP.")
+                damage_player(mut g, 2)
+            }
+            true
+        }
+        .Leap(d) => {
+            let mx = g.player_x + d.dx()
+            let my = g.player_y + d.dy()
+            let nx = g.player_x + d.dx() * 2
+            let ny = g.player_y + d.dy() * 2
+            if tile_at(g, mx, my) == Tile.Wall {
+                EventSink.emit(.ActionRejected)
+                push_log(mut g, "Cannot leap through a wall.")
+                return false
+            }
+            let landing = tile_at(g, nx, ny)
+            if landing == Tile.Wall || landing == Tile.Pit {
+                EventSink.emit(.ActionRejected)
+                push_log(mut g, "Cannot land on wall or pit.")
+                return false
+            }
+            if enemy_index_at(g, nx, ny) is .Some(_) {
+                EventSink.emit(.ActionRejected)
+                push_log(mut g, "Landing tile is occupied.")
+                return false
+            }
+            g.player_x = nx
+            g.player_y = ny
+            g.ap -= cost
+            EventSink.emit(.PlayerLeapt { x: nx, y: ny })
+            push_log(mut g, "Leapt ${d.label()} to ($nx,$ny).")
+            if landing == Tile.Spikes {
+                EventSink.emit(.PlayerSpikeHit { dmg: 2 })
+                push_log(mut g, "Landed on spikes! -2 HP.")
+                damage_player(mut g, 2)
+            }
+            true
+        }
+        .Strike(d) => {
+            let tx = g.player_x + d.dx()
+            let ty = g.player_y + d.dy()
+            let .Some(idx) = enemy_index_at(g, tx, ty) else {
+                EventSink.emit(.ActionRejected)
+                push_log(mut g, "No enemy to strike ${d.label()}.")
+                return false
+            }
+            g.ap -= cost
+            let target = g.enemies[idx]
+            let tname = target.kind.name()
+            let killed = damage_enemy(mut g, idx, 2, 0)
+            EventSink.emit(.PlayerStrike { target_id: target.id, dmg: 2, killed: killed })
+            if killed {
+                push_log(mut g, "Struck $tname #${target.id} for 2 dmg — KILLED!")
+            } else {
+                push_log(mut g, "Struck $tname #${target.id} for 2 dmg.")
+            }
+            check_room_clear(mut g)
+            true
+        }
+        .Shove(d) => {
+            let tx = g.player_x + d.dx()
+            let ty = g.player_y + d.dy()
+            let .Some(idx) = enemy_index_at(g, tx, ty) else {
+                EventSink.emit(.ActionRejected)
+                push_log(mut g, "No enemy to shove ${d.label()}.")
+                return false
+            }
+            g.ap -= cost
+            let target = g.enemies[idx]
+            let tname = target.kind.name()
+            EventSink.emit(.PlayerShove { target_id: target.id, base_dmg: 1 })
+            let killed_base = damage_enemy(mut g, idx, 1, 0)
+            if killed_base {
+                push_log(mut g, "Shoved $tname #${target.id} for 1 dmg — KILLED!")
+                check_room_clear(mut g)
+                return true
+            }
+            let kx = tx + d.dx()
+            let ky = ty + d.dy()
+            let kt = tile_at(g, kx, ky)
+            if kt == Tile.Pit {
+                let e = g.enemies[idx]
+                e.x = kx
+                e.y = ky
+                e.hp = 0
+                e.alive = false
+                e.intent_active = false
+                g.enemies[idx] = e
+                g.kills += 1
+                g.score += 150
+                EventSink.emit(.ShovePitKill { target_id: target.id })
+                push_log(mut g, "Shoved $tname #${target.id} into a PIT! Instant kill! (+150)")
+            } else if kt == Tile.Wall {
+                let killed = damage_enemy(mut g, idx, 1, 50)
+                EventSink.emit(.ShoveWallBump { target_id: target.id, dmg: 1 })
+                if killed {
+                    push_log(mut g, "Slammed $tname #${target.id} into wall — KILLED! (+150)")
+                } else {
+                    push_log(mut g, "Slammed $tname #${target.id} into wall (+1 bump dmg).")
+                }
+            } else if enemy_index_at(g, kx, ky) is .Some(other_idx) {
+                let other = g.enemies[other_idx]
+                let oname = other.kind.name()
+                let k1 = damage_enemy(mut g, idx, 1, 50)
+                let k2 = damage_enemy(mut g, other_idx, 1, 50)
+                EventSink.emit(.ShoveEnemyBump { target_id: target.id, other_id: other.id, dmg: 1 })
+                if k1 || k2 {
+                    push_log(mut g, "Collision! $tname #${target.id} slammed $oname #${other.id} — KO!")
+                } else {
+                    push_log(mut g, "Collision! $tname #${target.id} & $oname #${other.id} each take +1 dmg.")
+                }
+            } else if kt == Tile.Spikes {
+                let e = g.enemies[idx]
+                e.x = kx
+                e.y = ky
+                g.enemies[idx] = e
+                let killed = damage_enemy(mut g, idx, 2, 50)
+                EventSink.emit(.ShoveSpikeHit { target_id: target.id, dmg: 2 })
+                if killed {
+                    push_log(mut g, "Shoved $tname #${target.id} onto SPIKES — KILLED! (+150)")
+                } else {
+                    push_log(mut g, "Shoved $tname #${target.id} onto SPIKES (+2 hazard dmg)!")
+                }
+            } else {
+                let e = g.enemies[idx]
+                e.x = kx
+                e.y = ky
+                g.enemies[idx] = e
+                push_log(mut g, "Shoved $tname #${target.id} ${d.label()} (1 dmg).")
+            }
+            check_room_clear(mut g)
+            true
+        }
+        .EndTurn => {
+            execute_enemy_attacks(mut g)
+            if g.status != GameStatus.Playing {
+                return true
+            }
+            check_room_clear(mut g)
+            if g.status != GameStatus.Playing {
+                return true
+            }
+            move_enemies_toward_player(mut g)
+            lock_intents(mut g)
+            g.ap = MAX_AP
+            g.turn += 1
+            push_log(mut g, "--- Turn ${g.turn} ---")
+            true
+        }
+    }
+}

@@ -1,0 +1,125 @@
+namespace tactics
+
+pub fn parse_room_tiles(rows: [str]) -> Vec<Tile> {
+    let tiles: Vec<Tile> = []
+    for r in 0u64..8u64 {
+        let row = rows[r]
+        for c in 0u64..8u64 {
+            let b = row.byte(c)
+            let t = if b == 35u8 {
+                Tile.Wall
+            } else if b == 79u8 {
+                Tile.Pit
+            } else if b == 94u8 {
+                Tile.Spikes
+            } else {
+                Tile.Floor
+            }
+            tiles.push(t)
+        }
+    }
+    tiles
+}
+
+pub fn make_enemy(id: i32, kind: EnemyKind, x: i32, y: i32) -> Enemy {
+    let hp = kind.max_hp()
+    Enemy {
+        id: id
+        kind: kind
+        x: x
+        y: y
+        hp: hp
+        max_hp: hp
+        alive: true
+        intent_dir: .South
+        intent_active: false
+    }
+}
+
+pub struct RoomSpec {
+    pub name: str
+    pub tiles: Vec<Tile>
+    pub player_x: i32
+    pub player_y: i32
+    pub enemies: Vec<Enemy>
+}
+
+pub fn room_spec(room: i32) -> RoomSpec {
+    if room <= 1 {
+        // Room 1: The Pitfall Hall
+        // Central pits and flanking walls: great intro to Shove-into-Pit and Lancer lines.
+        let rows = [
+            "########",
+            "#..O...#",
+            "#.#..#.#",
+            "#..OO..#",
+            "#......#",
+            "#.#..#.#",
+            "#...^..#",
+            "########",
+        ]
+        let enemies: Vec<Enemy> = [
+            make_enemy(1, .Grunt, 2, 1),
+            make_enemy(2, .Grunt, 4, 2),
+            make_enemy(3, .Lancer, 6, 4),
+        ]
+        RoomSpec {
+            name: "The Pitfall Hall"
+            tiles: parse_room_tiles(rows)
+            player_x: 3
+            player_y: 5
+            enemies: enemies
+        }
+    } else if room == 2 {
+        // Room 2: Spike Gauntlet
+        // Spike corridors & wall chokepoints: Shove-into-Spikes, Wall-slam, and Brute redirection.
+        let rows = [
+            "########",
+            "#..^...#",
+            "#.^.#^.#",
+            "#...O..#",
+            "#.#..#.#",
+            "#..^...#",
+            "#....O.#",
+            "########",
+        ]
+        let enemies: Vec<Enemy> = [
+            make_enemy(1, .Grunt, 4, 1),
+            make_enemy(2, .Brute, 3, 2),
+            make_enemy(3, .Lancer, 6, 3),
+        ]
+        RoomSpec {
+            name: "Spike Gauntlet"
+            tiles: parse_room_tiles(rows)
+            player_x: 2
+            player_y: 6
+            enemies: enemies
+        }
+    } else {
+        // Room 3: The Crucible
+        // Corner pits, center spikes, 4 enemies including 2 Lancers and a Brute.
+        let rows = [
+            "########",
+            "#O....O#",
+            "#..^^..#",
+            "#.#..#.#",
+            "#..^^..#",
+            "#......#",
+            "#O....O#",
+            "########",
+        ]
+        let enemies: Vec<Enemy> = [
+            make_enemy(1, .Grunt, 3, 1),
+            make_enemy(2, .Brute, 4, 1),
+            make_enemy(3, .Lancer, 1, 3),
+            make_enemy(4, .Lancer, 6, 3),
+        ]
+        RoomSpec {
+            name: "The Crucible"
+            tiles: parse_room_tiles(rows)
+            player_x: 3
+            player_y: 6
+            enemies: enemies
+        }
+    }
+}

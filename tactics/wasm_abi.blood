@@ -1,0 +1,125 @@
+namespace tactics
+
+/// Creates a new Game instance and returns an opaque handle for WASM/C callers.
+@export("game_new")
+pub fn game_new() -> u64 {
+    std.hot.box_new<Game>(new_game())
+}
+
+/// Drops a Game instance created by game_new.
+@export("game_free")
+pub fn game_free(handle: u64) -> bool {
+    std.hot.try_box_drop<Game>(handle)
+}
+
+/// Resets the game to Room 1.
+@export("game_reset")
+pub fn game_reset(handle: u64) -> bool {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return false }
+    let _ = g
+    std.hot.box_put<Game>(handle, new_game())
+    true
+}
+
+/// Applies an action:
+/// kind: 0=Move, 1=Strike, 2=Shove, 3=Leap, 4=EndTurn
+/// dir:  0=North, 1=South, 2=East, 3=West
+/// Returns 1 if accepted, 0 if rejected or invalid handle.
+@export("game_action")
+pub fn game_action(handle: u64, kind: i32, dir_code: i32) -> i32 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0 }
+    defer { std.hot.box_put<Game>(handle, move g) }
+    let ok = provide { NullSink } {
+        if kind == 4 {
+            apply_action(mut g, .EndTurn)
+        } else if dir_from_code(dir_code) is .Some(d) {
+            if kind == 0 {
+                apply_action(mut g, .Move(d))
+            } else if kind == 1 {
+                apply_action(mut g, .Strike(d))
+            } else if kind == 2 {
+                apply_action(mut g, .Shove(d))
+            } else if kind == 3 {
+                apply_action(mut g, .Leap(d))
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+    if ok { 1 } else { 0 }
+}
+
+/// Writes a flat i32 snapshot into out:
+/// [0..10):  player_x, player_y, player_hp, player_max_hp, ap, room, turn, kills, score, status
+/// [10..74): 64 tile codes (0=Floor, 1=Wall, 2=Pit, 3=Spikes)
+/// [74..138): 64 telegraph damage values (0=safe, >0=incoming dmg)
+/// [138]:    enemy count N (<= 8)
+/// [139..139 + N*9): for each enemy: id, kind, x, y, hp, max_hp, alive(0/1), intent_dir, intent_active(0/1)
+/// Returns number of i32 words written.
+@export("game_snapshot")
+pub fn game_snapshot(handle: u64, mut out: [i32]) -> i32 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0 }
+    defer { std.hot.box_put<Game>(handle, move g) }
+    if out.len() < 220u64 {
+        return 0
+    }
+    out[0u64] = g.player_x
+    out[1u64] = g.player_y
+    out[2u64] = g.player_hp
+    out[3u64] = g.player_max_hp
+    out[4u64] = g.ap
+    out[5u64] = g.room
+    out[6u64] = g.turn
+    out[7u64] = g.kills
+    out[8u64] = g.score
+    out[9u64] = g.status.code()
+
+    for y in 0i32..GRID_H {
+        for x in 0i32..GRID_W {
+            let idx = (y * GRID_W + x).to_u64()
+            out[10u64 + idx] = tile_at(g, x, y).code()
+            out[74u64 + idx] = telegraph_damage_at(g, x, y)
+        }
+    }
+
+    let n = g.enemies.len()
+    let capped = if n > 8u64 { 8u64 } else { n }
+    out[138u64] = capped.to_i32()
+    for i in 0u64..capped {
+        let e = g.enemies[i]
+        let base = 139u64 + i * 9u64
+        out[base + 0u64] = e.id
+        out[base + 1u64] = e.kind.code()
+        out[base + 2u64] = e.x
+        out[base + 3u64] = e.y
+        out[base + 4u64] = e.hp
+        out[base + 5u64] = e.max_hp
+        out[base + 6u64] = if e.alive { 1 } else { 0 }
+        out[base + 7u64] = e.intent_dir.code()
+        out[base + 8u64] = if e.intent_active { 1 } else { 0 }
+    }
+    (139u64 + capped * 9u64).to_i32()
+}
+
+/// Copies the newline-joined combat log into out[u8] and returns bytes written.
+@export("game_log")
+pub fn game_log(handle: u64, mut out: [u8]) -> i32 {
+    let .Some(g) = std.hot.try_box_take<Game>(handle) else { return 0 }
+    defer { std.hot.box_put<Game>(handle, move g) }
+    let joined = ""
+    let n = g.log.len()
+    for i in 0u64..n {
+        if i > 0u64 {
+            joined.push("\n")
+        }
+        joined.push(g.log[i])
+    }
+    let cap = out.len()
+    let copy_len = if joined.len() < cap { joined.len() } else { cap }
+    for i in 0u64..copy_len {
+        out[i] = joined.byte(i)
+    }
+    copy_len.to_i32()
+}

@@ -1,0 +1,227 @@
+namespace tactics
+
+pub const GRID_W: i32 = 8
+pub const GRID_H: i32 = 8
+pub const MAX_AP: i32 = 3
+pub const PLAYER_MAX_HP: i32 = 6
+pub const TOTAL_ROOMS: i32 = 3
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Dir {
+    North
+    South
+    East
+    West
+}
+
+pub fn Dir.dx(d: Dir) -> i32 {
+    match d {
+        .North => 0
+        .South => 0
+        .East => 1
+        .West => -1
+    }
+}
+
+pub fn Dir.dy(d: Dir) -> i32 {
+    match d {
+        .North => -1
+        .South => 1
+        .East => 0
+        .West => 0
+    }
+}
+
+pub fn Dir.label(d: Dir) -> str {
+    match d {
+        .North => "N"
+        .South => "S"
+        .East => "E"
+        .West => "W"
+    }
+}
+
+pub fn Dir.arrow(d: Dir) -> str {
+    match d {
+        .North => "^"
+        .South => "v"
+        .East => ">"
+        .West => "<"
+    }
+}
+
+pub fn Dir.code(d: Dir) -> i32 {
+    match d {
+        .North => 0
+        .South => 1
+        .East => 2
+        .West => 3
+    }
+}
+
+pub fn dir_from_code(code: i32) -> Option<Dir> {
+    match code {
+        0 => .Some(.North)
+        1 => .Some(.South)
+        2 => .Some(.East)
+        3 => .Some(.West)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Tile {
+    Floor
+    Wall
+    Pit
+    Spikes
+}
+
+pub fn Tile.code(t: Tile) -> i32 {
+    match t {
+        .Floor => 0
+        .Wall => 1
+        .Pit => 2
+        .Spikes => 3
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum EnemyKind {
+    Grunt
+    Lancer
+    Brute
+}
+
+pub fn EnemyKind.name(k: EnemyKind) -> str {
+    match k {
+        .Grunt => "Grunt"
+        .Lancer => "Lancer"
+        .Brute => "Brute"
+    }
+}
+
+pub fn EnemyKind.code(k: EnemyKind) -> i32 {
+    match k {
+        .Grunt => 0
+        .Lancer => 1
+        .Brute => 2
+    }
+}
+
+pub fn EnemyKind.damage(k: EnemyKind) -> i32 {
+    match k {
+        .Grunt => 2
+        .Lancer => 2
+        .Brute => 3
+    }
+}
+
+pub fn EnemyKind.range(k: EnemyKind) -> i32 {
+    match k {
+        .Grunt => 1
+        .Lancer => 2
+        .Brute => 1
+    }
+}
+
+pub fn EnemyKind.max_hp(k: EnemyKind) -> i32 {
+    match k {
+        .Grunt => 3
+        .Lancer => 2
+        .Brute => 5
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Enemy {
+    pub id: i32
+    pub kind: EnemyKind
+    pub x: i32
+    pub y: i32
+    pub hp: i32
+    pub max_hp: i32
+    pub alive: bool
+    pub intent_dir: Dir
+    pub intent_active: bool
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Action {
+    Move(Dir)
+    Strike(Dir)
+    Shove(Dir)
+    Leap(Dir)
+    EndTurn
+}
+
+pub fn Action.ap_cost(a: Action) -> i32 {
+    match a {
+        .Move(_) => 1
+        .Strike(_) => 1
+        .Shove(_) => 1
+        .Leap(_) => 2
+        .EndTurn => 0
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum GameStatus {
+    Playing
+    Victory
+    Defeat
+}
+
+pub fn GameStatus.code(s: GameStatus) -> i32 {
+    match s {
+        .Playing => 0
+        .Victory => 1
+        .Defeat => 2
+    }
+}
+
+@derive(Copy, Eq)
+pub enum CombatEvent {
+    PlayerMoved { x: i32, y: i32 }
+    PlayerLeapt { x: i32, y: i32 }
+    PlayerSpikeHit { dmg: i32 }
+    PlayerStrike { target_id: i32, dmg: i32, killed: bool }
+    PlayerShove { target_id: i32, base_dmg: i32 }
+    ShovePitKill { target_id: i32 }
+    ShoveSpikeHit { target_id: i32, dmg: i32 }
+    ShoveWallBump { target_id: i32, dmg: i32 }
+    ShoveEnemyBump { target_id: i32, other_id: i32, dmg: i32 }
+    EnemyAttackPlayer { enemy_id: i32, dmg: i32 }
+    EnemyFriendlyFire { attacker_id: i32, victim_id: i32, dmg: i32, killed: bool }
+    RoomCleared { room: i32 }
+    GameWon { score: i32 }
+    GameLost { room: i32 }
+    ActionRejected
+}
+
+/// Typed effect service for observing simulation events.
+/// Pure simulation depends only on EventSink; tests/WASM provide NullSink,
+/// while the CLI can provide a logging sink.
+pub service EventSink default NullSink {
+    fn emit(ev: CombatEvent);
+}
+
+pub layer NullSink: EventSink {
+    fn emit(_ev: CombatEvent) {}
+}
+
+pub struct Game {
+    pub tiles: Vec<Tile>
+    pub player_x: i32
+    pub player_y: i32
+    pub player_hp: i32
+    pub player_max_hp: i32
+    pub ap: i32
+    pub room: i32
+    pub turn: i32
+    pub kills: i32
+    pub score: i32
+    pub status: GameStatus
+    pub enemies: Vec<Enemy>
+    pub log: Vec<str>
+}

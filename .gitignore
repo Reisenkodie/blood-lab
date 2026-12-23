@@ -1,0 +1,7 @@
+.blood/
+target/
+*.o
+*.a
+*.so
+*.dylib
+tactics/tactics-cli

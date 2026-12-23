@@ -1,0 +1,103 @@
+namespace tactics
+
+pub fn parse_command(raw: str) -> Option<Action> {
+    let s = raw.trim()
+    if s == "w" || s == "mw" || s == "m w" { return .Some(.Move(.North)) }
+    if s == "s" || s == "ms" || s == "m s" { return .Some(.Move(.South)) }
+    if s == "d" || s == "md" || s == "m d" { return .Some(.Move(.East)) }
+    if s == "a" || s == "ma" || s == "m a" { return .Some(.Move(.West)) }
+
+    if s == "fw" || s == "f w" { return .Some(.Strike(.North)) }
+    if s == "fs" || s == "f s" { return .Some(.Strike(.South)) }
+    if s == "fd" || s == "f d" { return .Some(.Strike(.East)) }
+    if s == "fa" || s == "f a" { return .Some(.Strike(.West)) }
+
+    if s == "pw" || s == "p w" { return .Some(.Shove(.North)) }
+    if s == "ps" || s == "p s" { return .Some(.Shove(.South)) }
+    if s == "pd" || s == "p d" { return .Some(.Shove(.East)) }
+    if s == "pa" || s == "p a" { return .Some(.Shove(.West)) }
+
+    if s == "lw" || s == "l w" { return .Some(.Leap(.North)) }
+    if s == "ls" || s == "l s" { return .Some(.Leap(.South)) }
+    if s == "ld" || s == "l d" { return .Some(.Leap(.East)) }
+    if s == "la" || s == "l a" { return .Some(.Leap(.West)) }
+
+    if s == "e" || s == "end" { return .Some(.EndTurn) }
+    .None
+}
+
+priv fn read_line_from_buf(mut buf: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        let found: Option<u64> = .None
+        {
+            let v = buf.view_of()
+            let len = v.len()
+            for i in 0u64..len {
+                if v[i] == 10u8 {
+                    found = .Some(i)
+                    break
+                }
+            }
+        }
+        if found is .Some(idx) {
+            let line = std.text.from_utf8_lossy(buf.view_of()[0u64..idx])
+            let rest = std.bytes.Bytes.new()
+            let len = buf.len()
+            if idx + 1u64 < len {
+                rest.push_bytes(buf.view_of()[(idx + 1u64)..len])
+            }
+            buf = rest
+            return .Some(line)
+        }
+        let n = std.sys.Stdio.read_in(mut buf)?
+        if n == 0u64 {
+            if buf.len() == 0u64 {
+                return .None
+            }
+            let line = std.text.from_utf8_lossy(buf.view_of())
+            buf = std.bytes.Bytes.new()
+            return .Some(line)
+        }
+    }
+}
+
+pub fn run_cli() needs { std.sys.Stdio, EventSink } fails { std.sys.IoError } {
+    let g = new_game()
+    let use_ansi = std.sys.Stdio.is_tty(1)
+    let buf = std.bytes.Bytes.new()
+
+    std.sys.Stdio.write_out(render_board(g, use_ansi))?
+    loop {
+        let .Some(line) = read_line_from_buf(mut buf)? else {
+            break
+        }
+        let cmd = line.trim()
+        if cmd == "" {
+            continue
+        }
+        if cmd == "q" || cmd == "quit" {
+            std.sys.Stdio.write_out("Goodbye!\n")?
+            break
+        }
+        if cmd == "r" || cmd == "restart" {
+            g = new_game()
+            std.sys.Stdio.write_out(render_board(g, use_ansi))?
+            continue
+        }
+        if parse_command(cmd) is .Some(act) {
+            let _ = apply_action(mut g, act)
+        } else {
+            std.sys.Stdio.write_out("Unknown command: $cmd\n")?
+        }
+        std.sys.Stdio.write_out(render_board(g, use_ansi))?
+        if g.status != GameStatus.Playing {
+            break
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { NullSink } {
+        run_cli()?
+    }
+}

@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Blood Tactics — WASM Skirmish</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --panel: #171a23;
+    --border: #2a3040;
+    --text: #e8ecf4;
+    --muted: #8b95ab;
+    --accent: #38bdf8;
+    --danger: #ef4444;
+    --warn: #f59e0b;
+    --ok: #22c55e;
+    --purple: #c084fc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(circle at top, #181d2b 0%, var(--bg) 60%);
+    color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, sans-serif;
+    display: flex;
+    justify-content: center;
+    padding: 20px;
+  }
+  .app {
+    width: 100%;
+    max-width: 820px;
+    display: grid;
+    grid-template-columns: 1fr 270px;
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 740px) {
+    .app { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.35);
+  }
+  h1 { margin: 0 0 4px; font-size: 20px; letter-spacing: 0.4px; }
+  .subtitle { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
+  .hud {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .pill {
+    background: #10131a;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-weight: 600;
+    font-size: 13px;
+  }
+  .pill.hp { color: var(--ok); }
+  .pill.ap { color: var(--accent); }
+  .pill.score { color: var(--warn); }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 4px;
+    aspect-ratio: 1;
+    width: 100%;
+    max-width: 480px;
+    margin: 0 auto;
+    user-select: none;
+  }
+  .cell {
+    position: relative;
+    border-radius: 7px;
+    border: 1px solid #232838;
+    background: #141822;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 0.08s ease, border-color 0.1s ease, background 0.1s ease;
+    font-weight: 700;
+    font-size: 18px;
+  }
+  .cell:hover { border-color: #4b5572; transform: translateY(-1px); }
+  .cell.wall { background: #262c3d; border-color: #343d54; color: #5b6682; cursor: default; }
+  .cell.wall:hover { transform: none; border-color: #343d54; }
+  .cell.pit { background: #090a0f; border-color: #3b1d5e; color: #a855f7; box-shadow: inset 0 0 12px rgba(168,85,247,0.35); }
+  .cell.spikes { background: #231b14; border-color: #78350f; color: #f59e0b; }
+  .cell.danger { box-shadow: inset 0 0 0 2px rgba(239,68,68,0.85), inset 0 0 14px rgba(239,68,68,0.35); }
+  .cell.targetable { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .entity-player { color: var(--accent); font-size: 22px; text-shadow: 0 0 10px rgba(56,189,248,0.6); }
+  .entity-grunt { color: #f87171; }
+  .entity-lancer { color: var(--purple); }
+  .entity-brute { color: var(--warn); }
+  .hp-tag {
+    position: absolute;
+    bottom: 2px;
+    right: 4px;
+    font-size: 10px;
+    font-weight: 700;
+    color: #fff;
+    background: rgba(0,0,0,0.65);
+    padding: 0 3px;
+    border-radius: 3px;
+  }
+  .intent-tag {
+    position: absolute;
+    top: 2px;
+    left: 4px;
+    font-size: 10px;
+    color: #fca5a5;
+  }
+  .danger-tag {
+    position: absolute;
+    top: 2px;
+    right: 4px;
+    font-size: 10px;
+    color: #f87171;
+  }
+  .modes {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  button {
+    background: #1d2230;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font: 600 13px/1.2 system-ui, sans-serif;
+    cursor: pointer;
+  }
+  button:hover { border-color: #556180; }
+  button.active { background: #0c4a6e; border-color: var(--accent); color: #e0f2fe; }
+  button.end-turn { width: 100%; background: #3f1d2e; border-color: #be123c; color: #ffe4e6; margin-bottom: 8px; }
+  button.end-turn:hover { background: #4c1d34; }
+  button.reset { width: 100%; background: #181c26; color: var(--muted); }
+  .section-title { font-size: 12px; text-transform: uppercase; letter-spacing: 0.7px; color: var(--muted); margin: 12px 0 6px; }
+  .enemy-list, .log-box {
+    background: #10131a;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .log-box { min-height: 110px; white-space: pre-wrap; color: #cbd5e1; font-family: ui-monospace, monospace; font-size: 11.5px; }
+  .banner {
+    margin-bottom: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-weight: 700;
+    display: none;
+  }
+  .banner.victory { display: block; background: rgba(34,197,94,0.18); border: 1px solid var(--ok); color: #bbf7d0; }
+  .banner.defeat { display: block; background: rgba(239,68,68,0.18); border: 1px solid var(--danger); color: #fecaca; }
+  .help { color: var(--muted); font-size: 11.5px; margin-top: 10px; }
+  kbd { background: #0f121a; border: 1px solid #353d52; border-radius: 4px; padding: 1px 4px; font-size: 11px; color: #e2e8f0; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="card">
+    <h1>BLOOD TACTICS</h1>
+    <div class="subtitle">Pure Blood 0.0.20 engine compiled to 0-import WebAssembly (<code>tactics.wasm</code>)</div>
+    <div id="banner" class="banner"></div>
+    <div class="hud">
+      <div class="pill" id="hud-room">Room 1/3</div>
+      <div class="pill hp" id="hud-hp">HP 6/6</div>
+      <div class="pill ap" id="hud-ap">AP 3/3</div>
+      <div class="pill" id="hud-turn">Turn 1</div>
+      <div class="pill score" id="hud-score">Score 0</div>
+    </div>
+    <div id="grid" class="grid"></div>
+  </div>
+
+  <div class="card">
+    <div class="section-title" style="margin-top:0">Ability Mode</div>
+    <div class="modes">
+      <button id="m-0" class="active" data-mode="0">1 · Move (1 AP)</button>
+      <button id="m-1" data-mode="1">2 · Strike (1 AP)</button>
+      <button id="m-2" data-mode="2">3 · Shove (1 AP)</button>
+      <button id="m-3" data-mode="3">4 · Leap (2 AP)</button>
+    </div>
+    <button class="end-turn" id="btn-end">End Turn (Space / E)</button>
+    <button class="reset" id="btn-reset">Restart Run (R)</button>
+
+    <div class="section-title">Enemies &amp; Telegraphs</div>
+    <div id="enemies" class="enemy-list">Loading WASM...</div>
+
+    <div class="section-title">Combat Log</div>
+    <div id="log" class="log-box"></div>
+
+    <div class="help">
+      Click adjacent (or 2-tile for Leap) squares, or use <kbd>1</kbd>-<kbd>4</kbd> + <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>.<br>
+      Shove enemies into <b>O Pits</b> (instant kill), <b>^ Spikes</b> (+2 dmg), <b># Walls</b> (+1 dmg), or each other's telegraphs!
+    </div>
+  </div>
+</div>
+
+<script type="module">
+const ROOM_NAMES = ["", "The Pitfall Hall", "Spike Gauntlet", "The Crucible"];
+const KIND_NAMES = ["Grunt", "Lancer", "Brute"];
+const KIND_CH = ["G", "L", "B"];
+const KIND_CLS = ["entity-grunt", "entity-lancer", "entity-brute"];
+const DIR_ARROWS = ["↑", "↓", "→", "←"];
+const DIR_NAMES = ["N", "S", "E", "W"];
+
+const resp = await fetch("./tactics.wasm");
+const bytes = await resp.arrayBuffer();
+const { instance: { exports: e } } = await WebAssembly.instantiate(bytes, {});
+
+const SNAP_WORDS = 256;
+const snapPtr = e.blood_alloc(SNAP_WORDS * 4, 16) >>> 0;
+const LOG_CAP = 2048;
+const logPtr = e.blood_alloc(LOG_CAP, 16) >>> 0;
+const dec = new TextDecoder("utf-8");
+
+let handle = e.game_new();
+let mode = 0; // 0=Move, 1=Strike, 2=Shove, 3=Leap
+
+function getSnap() {
+  const words = e.game_snapshot(handle, snapPtr, SNAP_WORDS);
+  const v = new Int32Array(e.memory.buffer, snapPtr, words);
+  const enemyCount = v[138];
+  const enemies = [];
+  for (let i = 0; i < enemyCount; i++) {
+    const b = 139 + i * 9;
+    enemies.push({
+      id: v[b], kind: v[b+1], x: v[b+2], y: v[b+3],
+      hp: v[b+4], maxHp: v[b+5], alive: v[b+6] === 1,
+      intentDir: v[b+7], intentActive: v[b+8] === 1,
+    });
+  }
+  return {
+    px: v[0], py: v[1], hp: v[2], maxHp: v[3], ap: v[4],
+    room: v[5], turn: v[6], kills: v[7], score: v[8], status: v[9],
+    tiles: Array.from(v.slice(10, 74)),
+    telegraph: Array.from(v.slice(74, 138)),
+    enemies,
+  };
+}
+
+function getLog() {
+  const len = e.game_log(handle, logPtr, LOG_CAP);
+  return dec.decode(new Uint8Array(e.memory.buffer, logPtr, len));
+}
+
+function setMode(m) {
+  mode = m;
+  for (let i = 0; i < 4; i++) {
+    document.getElementById("m-" + i).classList.toggle("active", i === m);
+  }
+  render();
+}
+
+function doAction(kind, dir) {
+  e.game_action(handle, kind, dir);
+  render();
+}
+
+function dirFromClick(s, x, y) {
+  const dx = x - s.px;
+  const dy = y - s.py;
+  const dist = mode === 3 ? 2 : 1;
+  if (dx === 0 && dy === -dist) return 0;
+  if (dx === 0 && dy === dist) return 1;
+  if (dx === dist && dy === 0) return 2;
+  if (dx === -dist && dy === 0) return 3;
+  return -1;
+}
+
+function render() {
+  const s = getSnap();
+  document.getElementById("hud-room").textContent = `Room ${s.room}/3 · ${ROOM_NAMES[s.room] || ""}`;
+  document.getElementById("hud-hp").textContent = `HP ${s.hp}/${s.maxHp}`;
+  document.getElementById("hud-ap").textContent = `AP ${s.ap}/3`;
+  document.getElementById("hud-turn").textContent = `Turn ${s.turn}`;
+  document.getElementById("hud-score").textContent = `Score ${s.score}`;
+
+  const banner = document.getElementById("banner");
+  if (s.status === 1) {
+    banner.className = "banner victory";
+    banner.textContent = `VICTORY! All 3 rooms cleared — Final Score: ${s.score}`;
+  } else if (s.status === 2) {
+    banner.className = "banner defeat";
+    banner.textContent = `DEFEAT in Room ${s.room} — Score: ${s.score} (Press R to retry)`;
+  } else {
+    banner.className = "banner";
+    banner.textContent = "";
+  }
+
+  const gridEl = document.getElementById("grid");
+  gridEl.innerHTML = "";
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      const idx = y * 8 + x;
+      const tile = s.tiles[idx];
+      const dmg = s.telegraph[idx];
+      const cell = document.createElement("div");
+      cell.className = "cell";
+      if (tile === 1) cell.classList.add("wall");
+      else if (tile === 2) cell.classList.add("pit");
+      else if (tile === 3) cell.classList.add("spikes");
+      if (dmg > 0) cell.classList.add("danger");
+
+      const clickDir = dirFromClick(s, x, y);
+      if (s.status === 0 && clickDir !== -1 && tile !== 1) {
+        cell.classList.add("targetable");
+      }
+
+      const enemy = s.enemies.find((en) => en.alive && en.x === x && en.y === y);
+      if (x === s.px && y === s.py) {
+        cell.innerHTML = `<span class="entity-player">@</span><span class="hp-tag">${s.hp}</span>`;
+      } else if (enemy) {
+        const intent = enemy.intentActive ? `<span class="intent-tag">${DIR_ARROWS[enemy.intentDir]}</span>` : "";
+        cell.innerHTML = `${intent}<span class="${KIND_CLS[enemy.kind]}">${KIND_CH[enemy.kind]}</span><span class="hp-tag">${enemy.hp}/${enemy.maxHp}</span>`;
+      } else if (tile === 1) {
+        cell.textContent = "#";
+      } else if (tile === 2) {
+        cell.textContent = "O";
+      } else if (tile === 3) {
+        cell.textContent = "^";
+      }
+      if (dmg > 0) {
+        cell.innerHTML += `<span class="danger-tag">!${dmg}</span>`;
+      }
+
+      cell.addEventListener("click", () => {
+        if (clickDir !== -1) doAction(mode, clickDir);
+      });
+      gridEl.appendChild(cell);
+    }
+  }
+
+  const enemiesEl = document.getElementById("enemies");
+  const alive = s.enemies.filter((en) => en.alive);
+  enemiesEl.innerHTML = alive.length
+    ? alive.map((en) => {
+        const intent = en.intentActive
+          ? `<span style="color:#f87171">TELEGRAPH ${DIR_NAMES[en.intentDir]} ${DIR_ARROWS[en.intentDir]}</span>`
+          : `<span style="color:#64748b">advancing</span>`;
+        return `<div><b>#${en.id} ${KIND_NAMES[en.kind]}</b> (${en.x},${en.y}) · HP ${en.hp}/${en.maxHp} · ${intent}</div>`;
+      }).join("")
+    : "<div>No living enemies.</div>";
+
+  document.getElementById("log").textContent = getLog();
+}
+
+for (let i = 0; i < 4; i++) {
+  document.getElementById("m-" + i).addEventListener("click", () => setMode(i));
+}
+document.getElementById("btn-end").addEventListener("click", () => doAction(4, 0));
+document.getElementById("btn-reset").addEventListener("click", () => {
+  e.game_reset(handle);
+  render();
+});
+
+window.addEventListener("keydown", (ev) => {
+  const k = ev.key.toLowerCase();
+  if (k === "1") return setMode(0);
+  if (k === "2") return setMode(1);
+  if (k === "3") return setMode(2);
+  if (k === "4") return setMode(3);
+  if (k === "e" || k === " ") { ev.preventDefault(); return doAction(4, 0); }
+  if (k === "r") { e.game_reset(handle); return render(); }
+  if (k === "w" || k === "arrowup") return doAction(mode, 0);
+  if (k === "s" || k === "arrowdown") return doAction(mode, 1);
+  if (k === "d" || k === "arrowright") return doAction(mode, 2);
+  if (k === "a" || k === "arrowleft") return doAction(mode, 3);
+});
+
+render();
+</script>
+</body>
+</html>
