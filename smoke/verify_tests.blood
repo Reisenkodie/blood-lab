@@ -1,0 +1,36 @@
+namespace smoke
+
+/// A counter that goes 0 -> 1 -> 2 -> 3 and stops. Invariant: never above 3.
+@derive(Eq, Ord, Hash, Copy)
+priv struct CounterState { pub n: u8 }
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum CounterAct { Tick }
+
+@derive(Copy)
+priv struct CounterModel { pub limit: u8, pub allow_overflow: bool }
+
+impl verify.Model<CounterState, CounterAct> for CounterModel {
+    fn init(m: Self, mut out: Vec<CounterState>) { out.push(CounterState { n: 0 }) }
+    fn actions(m: Self, s: CounterState, mut out: Vec<CounterAct>) {
+        if s.n < m.limit || m.allow_overflow { out.push(.Tick) }
+    }
+    fn step(m: Self, s: CounterState, a: CounterAct) -> Option<CounterState> {
+        .Some(CounterState { n: s.n + 1 })
+    }
+    fn check(m: Self, s: CounterState, mut broken: Vec<verify.FailureId>) {
+        if s.n > m.limit { broken.push(verify.FailureId.invariant("counter", .Custom("counter_above_limit"))) }
+    }
+}
+
+test "counter stays within its limit" {
+    let sp = verify.spec<CounterModel, CounterState, CounterAct>(CounterModel { limit: 3, allow_overflow: false })
+    let proof = sp.try_explore(.{ name: "counter", deadlock: false }).verdict
+    assert proof is .Proved { .. }
+}
+
+test "planted overflow bug is found" {
+    let sp = verify.spec<CounterModel, CounterState, CounterAct>(CounterModel { limit: 3, allow_overflow: true })
+    let proof = sp.try_explore(.{ name: "counter_buggy", deadlock: false }).verdict
+    assert proof is .Violated { .. }
+}
