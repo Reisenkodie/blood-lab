@@ -130,12 +130,24 @@ pub fn EnemyKind.damage(k: EnemyKind) -> i32 {
     }
 }
 
+/// Attack reach (tiles along the attack direction / Manhattan radius for Bomber).
 pub fn EnemyKind.range(k: EnemyKind) -> i32 {
     match k {
         .Grunt => 1
+        .Lancer => 3
+        .Brute => 1
+        .Bomber => 4
+        .Warden => 3
+    }
+}
+
+/// Movement budget per enemy phase (Into the Breach rhythm: move, then lock a telegraph).
+pub fn EnemyKind.move_range(k: EnemyKind) -> i32 {
+    match k {
+        .Grunt => 2
         .Lancer => 2
         .Brute => 1
-        .Bomber => 3
+        .Bomber => 1
         .Warden => 2
     }
 }
@@ -143,10 +155,10 @@ pub fn EnemyKind.range(k: EnemyKind) -> i32 {
 pub fn EnemyKind.max_hp(k: EnemyKind) -> i32 {
     match k {
         .Grunt => 3
-        .Lancer => 2
+        .Lancer => 3
         .Brute => 5
         .Bomber => 3
-        .Warden => 10
+        .Warden => 12
     }
 }
 
@@ -320,6 +332,7 @@ pub struct TurnSnapshot {
     pub kills: i32
     pub score: i32
     pub bloodthirst_used: bool
+    pub boss_enraged: bool
     pub enemies: Vec<Enemy>
     pub rng_state: u64
     pub log: Vec<str>
@@ -342,6 +355,7 @@ pub struct Game {
     pub score: i32
     pub relics: u32
     pub bloodthirst_used: bool
+    pub boss_enraged: bool
     pub status: GameStatus
     pub enemies: Vec<Enemy>
     pub upgrade_choices: Vec<i32>

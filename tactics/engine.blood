@@ -133,6 +133,7 @@ pub fn save_turn_snapshot(mut g: Game) {
         kills: g.kills
         score: g.score
         bloodthirst_used: g.bloodthirst_used
+        boss_enraged: g.boss_enraged
         enemies: clone_enemies(g.enemies)
         rng_state: g.rng_state
         log: clone_log(g.log)
@@ -141,69 +142,93 @@ pub fn save_turn_snapshot(mut g: Game) {
     g.can_undo = false
 }
 
-/// Checks if a single enemy's active telegraph hits tile (tx, ty).
-pub fn enemy_telegraph_hits(g: Game, e: Enemy, tx: i32, ty: i32) -> bool {
+/// Damage that enemy e's locked attack deals to tile (tx, ty): 0 if not threatened.
+/// Patterns (all locked from the enemy's CURRENT position, so shoves redirect them):
+///   Grunt:  adjacent tile in intent_dir (2)
+///   Lancer: 3-tile piercing line in intent_dir (2 each), stopped by walls
+///   Brute:  3-wide frontal cleave: front tile + both diagonal-front tiles (3 each)
+///   Bomber: + cross (center + 4 orthogonal) around (intent_tx, intent_ty) (2 each)
+///   Warden: 3-tile charge line (3 each) + the two flanking tiles beside the impact tile (2 each)
+pub fn enemy_telegraph_damage(g: Game, e: Enemy, tx: i32, ty: i32) -> i32 {
     if !e.alive || !e.intent_active {
-        return false
+        return 0
     }
+    if !in_bounds(tx, ty) || tile_at(g, tx, ty) == Tile.Wall {
+        return 0
+    }
+    let dx = e.intent_dir.dx()
+    let dy = e.intent_dir.dy()
     match e.kind {
+        .Grunt => {
+            if tx == e.x + dx && ty == e.y + dy { 2 } else { 0 }
+        }
+        .Lancer => {
+            let step: i32 = 1
+            while step <= 3 {
+                let cx = e.x + dx * step
+                let cy = e.y + dy * step
+                if tile_at(g, cx, cy) == Tile.Wall {
+                    return 0
+                }
+                if cx == tx && cy == ty {
+                    return 2
+                }
+                step += 1
+            }
+            0
+        }
+        .Brute => {
+            let fx = e.x + dx
+            let fy = e.y + dy
+            if tile_at(g, fx, fy) == Tile.Wall {
+                return 0
+            }
+            if tx == fx && ty == fy {
+                return 3
+            }
+            if tx == fx - dy && ty == fy + dx {
+                return 3
+            }
+            if tx == fx + dy && ty == fy - dx {
+                return 3
+            }
+            0
+        }
         .Bomber => {
-            // + cross pattern centered at (intent_tx, intent_ty)
             let d = abs_i32(tx - e.intent_tx) + abs_i32(ty - e.intent_ty)
-            d <= 1 && tile_at(g, tx, ty) != Tile.Wall
+            if d <= 1 { 2 } else { 0 }
         }
         .Warden => {
-            // 2-tile charge in intent_dir + flanking shockwave beside step 2
-            let dx = e.intent_dir.dx()
-            let dy = e.intent_dir.dy()
-            let s1x = e.x + dx
-            let s1y = e.y + dy
-            if tile_at(g, s1x, s1y) == Tile.Wall {
-                return false
-            }
-            if tx == s1x && ty == s1y {
-                return true
-            }
-            let s2x = e.x + dx * 2
-            let s2y = e.y + dy * 2
-            if tile_at(g, s2x, s2y) == Tile.Wall {
-                return false
-            }
-            if tx == s2x && ty == s2y {
-                return true
-            }
-            // Perpendicular flanks of (s2x, s2y)
-            let px1 = s2x - dy
-            let py1 = s2y + dx
-            let px2 = s2x + dy
-            let py2 = s2y - dx
-            if tx == px1 && ty == py1 && tile_at(g, px1, py1) != Tile.Wall {
-                return true
-            }
-            if tx == px2 && ty == py2 && tile_at(g, px2, py2) != Tile.Wall {
-                return true
-            }
-            false
-        }
-        .Grunt | .Lancer | .Brute => {
-            let dx = e.intent_dir.dx()
-            let dy = e.intent_dir.dy()
-            let range = e.kind.range()
+            let impact_x = e.x
+            let impact_y = e.y
+            let reached: i32 = 0
             let step: i32 = 1
-            while step <= range {
+            while step <= 3 {
                 let cx = e.x + dx * step
                 let cy = e.y + dy * step
                 if tile_at(g, cx, cy) == Tile.Wall {
                     break
                 }
+                impact_x = cx
+                impact_y = cy
+                reached = step
                 if cx == tx && cy == ty {
-                    return true
+                    return 3
                 }
                 step += 1
             }
-            false
+            if reached > 0 {
+                if (tx == impact_x - dy && ty == impact_y + dx) || (tx == impact_x + dy && ty == impact_y - dx) {
+                    return 2
+                }
+            }
+            0
         }
     }
+}
+
+pub fn enemy_telegraph_hits(g: Game, e: Enemy, tx: i32, ty: i32) -> bool {
+    enemy_telegraph_damage(g, e, tx, ty) > 0
 }
 
 /// Returns total telegraphed damage aimed at tile (tx, ty) by all living enemies.
@@ -211,77 +236,92 @@ pub fn telegraph_damage_at(g: Game, tx: i32, ty: i32) -> i32 {
     let total: i32 = 0
     let n = g.enemies.len()
     for i in 0u64..n {
-        let e = g.enemies[i]
-        if enemy_telegraph_hits(g, e, tx, ty) {
-            total += e.kind.damage()
-        }
+        total += enemy_telegraph_damage(g, g.enemies[i], tx, ty)
     }
     total
 }
 
-/// Returns orthogonal attack direction if enemy e can hit (tx, ty) within its range.
-pub fn line_of_attack(g: Game, e: Enemy, tx: i32, ty: i32) -> Option<Dir> {
-    let range = e.kind.range()
-    let dirs = [Dir.North, Dir.South, Dir.East, Dir.West]
-    for di in 0u64..4u64 {
-        let d = dirs[di]
-        let dx = d.dx()
-        let dy = d.dy()
-        let step: i32 = 1
-        while step <= range {
-            let cx = e.x + dx * step
-            let cy = e.y + dy * step
-            if tile_at(g, cx, cy) == Tile.Wall {
-                break
-            }
-            if cx == tx && cy == ty {
-                return .Some(d)
-            }
-            step += 1
-        }
-    }
-    .None
-}
-
-/// Locks in each living enemy's telegraphed intent for the upcoming turn.
-pub fn lock_intents(mut g: Game) {
+/// Number of distinct living enemies whose locked attack threatens tile (tx, ty).
+pub fn telegraph_count_at(g: Game, tx: i32, ty: i32) -> i32 {
+    let count: i32 = 0
     let n = g.enemies.len()
     for i in 0u64..n {
-        let e = g.enemies[i]
-        if !e.alive {
-            continue
+        if enemy_telegraph_hits(g, g.enemies[i], tx, ty) {
+            count += 1
         }
-        match e.kind {
-            .Bomber => {
-                // Bomber lobs a + cross-blast onto player's tile if Manhattan dist is 2..=3
-                let dist = abs_i32(e.x - g.player_x) + abs_i32(e.y - g.player_y)
-                if dist >= 2 && dist <= 3 {
-                    e.intent_active = true
-                    e.intent_tx = g.player_x
-                    e.intent_ty = g.player_y
-                    let dx = g.player_x - e.x
-                    let dy = g.player_y - e.y
-                    if abs_i32(dx) >= abs_i32(dy) {
-                        e.intent_dir = if dx >= 0 { Dir.East } else { Dir.West }
-                    } else {
-                        e.intent_dir = if dy >= 0 { Dir.South } else { Dir.North }
-                    }
-                } else {
-                    e.intent_active = false
+    }
+    count
+}
+
+priv fn clear_line(g: Game, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+    let sx = sign_i32(x1 - x0)
+    let sy = sign_i32(y1 - y0)
+    let cx = x0 + sx
+    let cy = y0 + sy
+    while !(cx == x1 && cy == y1) {
+        if tile_at(g, cx, cy) == Tile.Wall {
+            return false
+        }
+        cx += sx
+        cy += sy
+    }
+    true
+}
+
+/// Which direction, if any, would let an enemy of the given kind standing at (ex, ey)
+/// lock an attack that hits the player at (px, py)? For the Bomber the answer is
+/// a cosmetic facing direction (its cross is centered on the player's tile).
+pub fn attack_dir_from(g: Game, kind: EnemyKind, ex: i32, ey: i32, px: i32, py: i32) -> Option<Dir> {
+    let dirs = [Dir.North, Dir.South, Dir.East, Dir.West]
+    let mdist = abs_i32(ex - px) + abs_i32(ey - py)
+    match kind {
+        .Bomber => {
+            if mdist >= 2 && mdist <= 4 {
+                let ddx = px - ex
+                let ddy = py - ey
+                if abs_i32(ddx) >= abs_i32(ddy) {
+                    return .Some(if ddx >= 0 { Dir.East } else { Dir.West })
+                }
+                return .Some(if ddy >= 0 { Dir.South } else { Dir.North })
+            }
+            .None
+        }
+        .Brute => {
+            // Player is hit if on the front tile or either diagonal-front tile.
+            for di in 0u64..4u64 {
+                let d = dirs[di]
+                let fx = ex + d.dx()
+                let fy = ey + d.dy()
+                if tile_at(g, fx, fy) == Tile.Wall {
+                    continue
+                }
+                if px == fx && py == fy {
+                    return .Some(d)
+                }
+                if px == fx - d.dy() && py == fy + d.dx() {
+                    return .Some(d)
+                }
+                if px == fx + d.dy() && py == fy - d.dx() {
+                    return .Some(d)
                 }
             }
-            _ => {
-                if line_of_attack(g, e, g.player_x, g.player_y) is .Some(d) {
-                    e.intent_dir = d
-                    e.intent_active = true
-                    e.intent_tx = g.player_x
-                    e.intent_ty = g.player_y
-                } else {
-                    e.intent_active = false
+            .None
+        }
+        .Grunt | .Lancer | .Warden => {
+            let range = kind.range()
+            if ex == px && ey != py {
+                let dist = abs_i32(py - ey)
+                if dist <= range && clear_line(g, ex, ey, px, py) {
+                    return .Some(if py > ey { Dir.South } else { Dir.North })
+                }
+            } else if ey == py && ex != px {
+                let dist = abs_i32(px - ex)
+                if dist <= range && clear_line(g, ex, ey, px, py) {
+                    return .Some(if px > ex { Dir.East } else { Dir.West })
                 }
             }
+            .None
         }
-        g.enemies[i] = e
     }
 }
 
@@ -301,7 +341,24 @@ priv fn load_room(mut g: Game, room: i32, heal_player: bool) {
     g.room = room
     g.status = GameStatus.Playing
     g.enemies = spec.enemies
-    lock_intents(mut g)
+    g.boss_enraged = false
+    // Opening deployment: enemies advance (move + lock, repeated) until at least one
+    // attack is telegraphed, so Turn 1 already puts pressure on the board.
+    let deploy: i32 = 0
+    while deploy < 4 {
+        reposition_and_lock(mut g)
+        let active: i32 = 0
+        let en = g.enemies.len()
+        for i in 0u64..en {
+            if g.enemies[i].alive && g.enemies[i].intent_active {
+                active += 1
+            }
+        }
+        if active > 0 {
+            break
+        }
+        deploy += 1
+    }
     push_log(mut g, "Room $room/${TOTAL_ROOMS}: ${spec.name}")
     save_turn_snapshot(mut g)
 }
@@ -324,6 +381,7 @@ pub fn new_game_seeded(seed: u64) -> Game {
         score: 0
         relics: 0u32
         bloodthirst_used: false
+        boss_enraged: false
         status: GameStatus.Playing
         enemies: []
         upgrade_choices: []
@@ -343,10 +401,9 @@ pub fn new_game_from_effect() -> Game needs { SeedSource } {
     new_game_seeded(SeedSource.initial_seed())
 }
 
-priv fn collapse_if_cracked(mut g: Game, x: i32, y: i32) needs { EventSink } {
+priv fn collapse_if_cracked(mut g: Game, x: i32, y: i32) {
     if tile_at(g, x, y) == Tile.Cracked {
         set_tile(mut g, x, y, Tile.Pit)
-        EventSink.emit(.CrackedCollapsed { x: x, y: y })
         push_log(mut g, "Cracked floor at ($x,$y) collapsed into a Pit!")
     }
 }
@@ -379,6 +436,9 @@ priv fn damage_enemy(mut g: Game, idx: u64, dmg: i32, bonus_score: i32) -> bool 
     } else {
         e.hp = next_hp
         g.enemies[idx] = e
+        if e.kind == EnemyKind.Warden && next_hp <= 6 && !g.boss_enraged {
+            boss_phase_two(mut g, idx)
+        }
         false
     }
 }
@@ -628,58 +688,329 @@ priv fn can_enemy_step_to(g: Game, x: i32, y: i32) -> bool {
     true
 }
 
-priv fn move_enemies_toward_player(mut g: Game) needs { EventSink } {
+/// Which side of the player a tile lies on (0=N, 1=S, 2=E, 3=W), for flanking logic.
+priv fn side_of_player(g: Game, x: i32, y: i32) -> i32 {
+    let dx = x - g.player_x
+    let dy = y - g.player_y
+    if abs_i32(dx) > abs_i32(dy) {
+        if dx > 0 { 2 } else { 3 }
+    } else {
+        if dy > 0 { 1 } else { 0 }
+    }
+}
+
+/// Bitmask of the player's orthogonal neighbours that enemy e (with its current
+/// intent) threatens: bit d set if the neighbour in direction d is in the attack.
+priv fn threatened_escape_mask(g: Game, e: Enemy) -> i32 {
+    let dirs = [Dir.North, Dir.South, Dir.East, Dir.West]
+    let mask: i32 = 0
+    for di in 0u64..4u64 {
+        let d = dirs[di]
+        if enemy_telegraph_hits(g, e, g.player_x + d.dx(), g.player_y + d.dy()) {
+            mask = mask | (1 << di.to_i32())
+        }
+    }
+    mask
+}
+
+priv fn popcount4(m: i32) -> i32 {
+    let c: i32 = 0
+    for b in 0i32..4i32 {
+        if (m & (1 << b)) != 0 {
+            c += 1
+        }
+    }
+    c
+}
+
+/// Walking distance from every tile to the nearest standable tile from which an
+/// enemy of the given kind could attack the player. Walls and pits are impassable.
+/// When allow_hazards is false, spikes and barrels are impassable too; when true,
+/// spikes may be crossed (last resort when a region is sealed off by hazards).
+/// Units are passable for planning but never chosen as destinations. -1 = unreachable.
+priv fn attack_tile_distances(g: Game, kind: EnemyKind, allow_hazards: bool) -> Vec<i32> {
+    let dist: Vec<i32> = []
+    for _ in 0u64..64u64 {
+        dist.push(-1)
+    }
+    let queue: Vec<i32> = []
+    for y in 0i32..GRID_H {
+        for x in 0i32..GRID_W {
+            let t = tile_at(g, x, y)
+            if t == Tile.Wall || t == Tile.Pit || t == Tile.Barrel {
+                continue
+            }
+            if t == Tile.Spikes && !allow_hazards {
+                continue
+            }
+            if x == g.player_x && y == g.player_y {
+                continue
+            }
+            if attack_dir_from(g, kind, x, y, g.player_x, g.player_y) is .Some(_) {
+                let idx = (y * GRID_W + x).to_u64()
+                dist[idx] = 0
+                queue.push(y * GRID_W + x)
+            }
+        }
+    }
+    let head: u64 = 0u64
+    let dirs = [Dir.North, Dir.South, Dir.East, Dir.West]
+    while head < queue.len() {
+        let cur = queue[head]
+        head += 1u64
+        let cd = dist[cur.to_u64()]
+        let cx = cur % GRID_W
+        let cy = cur / GRID_W
+        for di in 0u64..4u64 {
+            let d = dirs[di]
+            let nx = cx + d.dx()
+            let ny = cy + d.dy()
+            if !in_bounds(nx, ny) {
+                continue
+            }
+            let t = tile_at(g, nx, ny)
+            if t == Tile.Wall || t == Tile.Pit || t == Tile.Barrel {
+                continue
+            }
+            if t == Tile.Spikes && !allow_hazards {
+                continue
+            }
+            let nidx = (ny * GRID_W + nx).to_u64()
+            if dist[nidx] < 0 {
+                dist[nidx] = cd + 1
+                queue.push(ny * GRID_W + nx)
+            }
+        }
+    }
+    dist
+}
+
+/// Can an enemy step onto (x, y)? Spikes are allowed only in hazard mode
+/// (the region is sealed off by hazards), and then cost the enemy 1 HP.
+priv fn can_enemy_step_to_h(g: Game, x: i32, y: i32, allow_hazards: bool) -> bool {
+    if !allow_hazards {
+        return can_enemy_step_to(g, x, y)
+    }
+    if !in_bounds(x, y) {
+        return false
+    }
+    let t = tile_at(g, x, y)
+    if t == Tile.Wall || t == Tile.Pit || t == Tile.Barrel {
+        return false
+    }
+    if x == g.player_x && y == g.player_y {
+        return false
+    }
+    if enemy_index_at(g, x, y) is .Some(_) {
+        return false
+    }
+    true
+}
+
+/// Step B of the enemy phase: every surviving enemy moves (up to its move budget,
+/// BFS over walkable tiles, never onto pits/spikes/barrels) to the best tactical
+/// tile and immediately locks a new telegraph for the player's next turn.
+/// Scoring prefers tiles that allow an immediate attack on the player, then tiles
+/// whose attack covers escape squares not yet threatened by earlier enemies, then
+/// approaching from a side of the player no other enemy occupies (flanking).
+pub fn reposition_and_lock(mut g: Game) {
+    let n = g.enemies.len()
+    let claimed: i32 = 0
+    let sides: i32 = 0
+    let dirs = [Dir.North, Dir.South, Dir.East, Dir.West]
+    for i in 0u64..n {
+        let e = g.enemies[i]
+        if !e.alive {
+            continue
+        }
+        let budget = e.kind.move_range()
+        let safe_nav = attack_tile_distances(g, e.kind, false)
+        let hazard_mode = safe_nav[(e.y * GRID_W + e.x).to_u64()] < 0
+        let nav = if hazard_mode { attack_tile_distances(g, e.kind, true) } else { safe_nav }
+        let dist: Vec<i32> = []
+        for _ in 0u64..64u64 {
+            dist.push(-1)
+        }
+        let queue: Vec<i32> = []
+        let start = e.y * GRID_W + e.x
+        dist[start.to_u64()] = 0
+        queue.push(start)
+        let head: u64 = 0u64
+        while head < queue.len() {
+            let cur = queue[head]
+            head += 1u64
+            let cd = dist[cur.to_u64()]
+            if cd >= budget {
+                continue
+            }
+            let cx = cur % GRID_W
+            let cy = cur / GRID_W
+            for di in 0u64..4u64 {
+                let d = dirs[di]
+                let nx = cx + d.dx()
+                let ny = cy + d.dy()
+                if can_enemy_step_to_h(g, nx, ny, hazard_mode) {
+                    let nidx = (ny * GRID_W + nx).to_u64()
+                    if dist[nidx] < 0 {
+                        dist[nidx] = cd + 1
+                        queue.push(ny * GRID_W + nx)
+                    }
+                }
+            }
+        }
+
+        let best_x = e.x
+        let best_y = e.y
+        let best_score: i32 = -1000000
+        for ty in 0i32..GRID_H {
+            for tx in 0i32..GRID_W {
+                let steps = dist[(ty * GRID_W + tx).to_u64()]
+                if steps < 0 {
+                    continue
+                }
+                let mdist = abs_i32(tx - g.player_x) + abs_i32(ty - g.player_y)
+                let score: i32 = 0
+                if attack_dir_from(g, e.kind, tx, ty, g.player_x, g.player_y) is .Some(d) {
+                    let probe = e
+                    probe.x = tx
+                    probe.y = ty
+                    probe.intent_active = true
+                    probe.intent_dir = d
+                    probe.intent_tx = g.player_x
+                    probe.intent_ty = g.player_y
+                    let mask = threatened_escape_mask(g, probe)
+                    let fresh = popcount4(mask & (15 - claimed))
+                    score = 1000 + fresh * 40 + popcount4(mask) * 5
+                    let side = side_of_player(g, tx, ty)
+                    if (sides & (1 << side)) == 0 {
+                        score += 25
+                    }
+                    if (e.kind == EnemyKind.Lancer || e.kind == EnemyKind.Warden) && mdist >= 2 {
+                        score += 6
+                    }
+                } else {
+                    // Cannot attack from here: follow the shortest walking route
+                    // (around walls, pits and hazards) toward a tile that can attack.
+                    let nd = nav[(ty * GRID_W + tx).to_u64()]
+                    if nd >= 0 {
+                        score = 0 - nd * 10
+                    } else {
+                        score = -500 - mdist * 10
+                    }
+                    if e.kind == EnemyKind.Bomber && mdist < 2 {
+                        score -= 30
+                    }
+                }
+                score -= steps
+                if hazard_mode && tile_at(g, tx, ty) == Tile.Spikes {
+                    score -= 3
+                }
+                if score > best_score {
+                    best_score = score
+                    best_x = tx
+                    best_y = ty
+                }
+            }
+        }
+
+        if best_x != e.x || best_y != e.y {
+            let ox = e.x
+            let oy = e.y
+            e.x = best_x
+            e.y = best_y
+            g.enemies[i] = e
+            collapse_if_cracked(mut g, ox, oy)
+            if hazard_mode && g.enemies[i].alive && tile_at(g, best_x, best_y) == Tile.Spikes {
+                push_log(mut g, "An enemy crosses SPIKES to reach you (-1 HP)!")
+                damage_enemy(mut g, i, 1, 0)
+            }
+        }
+        let cur = g.enemies[i]
+        if !cur.alive {
+            continue
+        }
+        if attack_dir_from(g, cur.kind, cur.x, cur.y, g.player_x, g.player_y) is .Some(d) {
+            cur.intent_active = true
+            cur.intent_dir = d
+            cur.intent_tx = g.player_x
+            cur.intent_ty = g.player_y
+        } else {
+            cur.intent_active = false
+        }
+        g.enemies[i] = cur
+        if cur.intent_active {
+            claimed = claimed | threatened_escape_mask(g, cur)
+        }
+        sides = sides | (1 << side_of_player(g, cur.x, cur.y))
+    }
+}
+
+/// Locks telegraphs in place without moving (used by tests / setup).
+priv fn lock_intents(mut g: Game) {
     let n = g.enemies.len()
     for i in 0u64..n {
         let e = g.enemies[i]
         if !e.alive {
             continue
         }
-        // Bombers prefer distance 2-3; others hold if in attack line
-        let already_in_range = match e.kind {
-            .Bomber => {
-                let d = abs_i32(e.x - g.player_x) + abs_i32(e.y - g.player_y)
-                d >= 2 && d <= 3
-            }
-            _ => line_of_attack(g, e, g.player_x, g.player_y) is .Some(_)
+        if attack_dir_from(g, e.kind, e.x, e.y, g.player_x, g.player_y) is .Some(d) {
+            e.intent_active = true
+            e.intent_dir = d
+            e.intent_tx = g.player_x
+            e.intent_ty = g.player_y
+        } else {
+            e.intent_active = false
         }
-        if already_in_range {
-            continue
-        }
-        let ox = e.x
-        let oy = e.y
-        let best_x = ox
-        let best_y = oy
-        let best_dist = abs_i32(ox - g.player_x) + abs_i32(oy - g.player_y)
-        let dirs = [Dir.North, Dir.South, Dir.East, Dir.West]
-        for di in 0u64..4u64 {
-            let d = dirs[di]
-            let nx = ox + d.dx()
-            let ny = oy + d.dy()
-            if can_enemy_step_to(g, nx, ny) {
-                let dist = abs_i32(nx - g.player_x) + abs_i32(ny - g.player_y)
-                if dist < best_dist {
-                    best_dist = dist
-                    best_x = nx
-                    best_y = ny
-                }
-            }
-        }
-        if best_x != ox || best_y != oy {
-            e.x = best_x
-            e.y = best_y
-            g.enemies[i] = e
-            collapse_if_cracked(mut g, ox, oy)
-        }
+        g.enemies[i] = e
     }
 }
 
-priv fn apply_enemy_hit_tile(mut g: Game, attacker_idx: u64, tx: i32, ty: i32) needs { EventSink } {
+/// Iron Warden Phase 2: at <= 6 HP the boss enrages once and calls in a reinforcement
+/// (Grunt, or Lancer) on a safe open tile near itself.
+priv fn boss_phase_two(mut g: Game, idx: u64) {
+    g.boss_enraged = true
+    let boss = g.enemies[idx]
+    let kind = if rng_range(mut g.rng_state, 2u64) == 0u64 { EnemyKind.Grunt } else { EnemyKind.Lancer }
+    let placed = false
+    let sx = 0
+    let sy = 0
+    let radius: i32 = 1
+    while radius <= 3 && !placed {
+        for dy in (0 - radius)..=radius {
+            for dx in (0 - radius)..=radius {
+                if placed || abs_i32(dx) + abs_i32(dy) != radius {
+                    continue
+                }
+                let x = boss.x + dx
+                let y = boss.y + dy
+                if !in_bounds(x, y) {
+                    continue
+                }
+                let t = tile_at(g, x, y)
+                if (t == Tile.Floor || t == Tile.Cracked) && !(x == g.player_x && y == g.player_y) && !(enemy_index_at(g, x, y) is .Some(_)) {
+                    sx = x
+                    sy = y
+                    placed = true
+                }
+            }
+        }
+        radius += 1
+    }
+    let kname = kind.name()
+    if placed {
+        let nid = g.enemies.len().to_i32() + 1
+        g.enemies.push(make_enemy(nid, kind, sx, sy))
+        push_log(mut g, "The Iron Warden ENRAGES and summons a $kname reinforcement!")
+    } else {
+        push_log(mut g, "The Iron Warden ENRAGES, but finds no room for reinforcements!")
+    }
+}
+
+priv fn apply_enemy_hit_tile(mut g: Game, attacker_idx: u64, tx: i32, ty: i32, dmg: i32) needs { EventSink } {
     if !in_bounds(tx, ty) || tile_at(g, tx, ty) == Tile.Wall {
         return
     }
     let e = g.enemies[attacker_idx]
-    let dmg = e.kind.damage()
     let ename = e.kind.name()
 
     if tile_at(g, tx, ty) == Tile.Barrel {
@@ -733,48 +1064,18 @@ priv fn execute_enemy_attacks(mut g: Game) needs { EventSink } {
         if !e.alive || !e.intent_active {
             continue
         }
-        match e.kind {
-            .Bomber => {
-                let cx = e.intent_tx
-                let cy = e.intent_ty
-                apply_enemy_hit_tile(mut g, i, cx, cy)
-                apply_enemy_hit_tile(mut g, i, cx + 1, cy)
-                apply_enemy_hit_tile(mut g, i, cx - 1, cy)
-                apply_enemy_hit_tile(mut g, i, cx, cy + 1)
-                apply_enemy_hit_tile(mut g, i, cx, cy - 1)
-            }
-            .Warden => {
-                let dx = e.intent_dir.dx()
-                let dy = e.intent_dir.dy()
-                let s1x = e.x + dx
-                let s1y = e.y + dy
-                if tile_at(g, s1x, s1y) != Tile.Wall {
-                    apply_enemy_hit_tile(mut g, i, s1x, s1y)
-                    let s2x = e.x + dx * 2
-                    let s2y = e.y + dy * 2
-                    if tile_at(g, s2x, s2y) != Tile.Wall {
-                        apply_enemy_hit_tile(mut g, i, s2x, s2y)
-                        apply_enemy_hit_tile(mut g, i, s2x - dy, s2y + dx)
-                        apply_enemy_hit_tile(mut g, i, s2x + dy, s2y - dx)
-                    }
+        for ty in 0i32..GRID_H {
+            for tx in 0i32..GRID_W {
+                if g.status != GameStatus.Playing {
+                    break
                 }
-            }
-            .Grunt | .Lancer | .Brute => {
-                let dx = e.intent_dir.dx()
-                let dy = e.intent_dir.dy()
-                let range = e.kind.range()
-                let step: i32 = 1
-                while step <= range {
-                    if g.status != GameStatus.Playing {
-                        break
-                    }
-                    let cx = e.x + dx * step
-                    let cy = e.y + dy * step
-                    if tile_at(g, cx, cy) == Tile.Wall {
-                        break
-                    }
-                    apply_enemy_hit_tile(mut g, i, cx, cy)
-                    step += 1
+                let cur = g.enemies[i]
+                if !cur.alive {
+                    break
+                }
+                let dmg = enemy_telegraph_damage(g, cur, tx, ty)
+                if dmg > 0 {
+                    apply_enemy_hit_tile(mut g, i, tx, ty, dmg)
                 }
             }
         }
@@ -827,6 +1128,7 @@ pub fn apply_action(mut g: Game, act: Action) -> bool needs { EventSink } {
             g.kills = snap.kills
             g.score = snap.score
             g.bloodthirst_used = snap.bloodthirst_used
+            g.boss_enraged = snap.boss_enraged
             g.enemies = clone_enemies(snap.enemies)
             g.rng_state = snap.rng_state
             g.log = clone_log(snap.log)
@@ -1072,8 +1374,7 @@ pub fn apply_action(mut g: Game, act: Action) -> bool needs { EventSink } {
             if g.status != GameStatus.Playing {
                 return true
             }
-            move_enemies_toward_player(mut g)
-            lock_intents(mut g)
+            reposition_and_lock(mut g)
             g.shield = 0
             g.counter_shove = false
             g.ap = MAX_AP

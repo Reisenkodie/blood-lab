@@ -144,6 +144,7 @@
     color: #fda4af;
     box-shadow: inset 0 0 10px rgba(244,63,94,0.35);
   }
+  .cell.danger-heavy { box-shadow: inset 0 0 0 3px rgba(251,146,60,0.95), inset 0 0 22px rgba(239,68,68,0.6); }
   .cell.danger { box-shadow: inset 0 0 0 2px rgba(239,68,68,0.9), inset 0 0 16px rgba(239,68,68,0.38); }
   .cell.targetable { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .entity-player { color: var(--accent); font-size: 22px; text-shadow: 0 0 10px rgba(56,189,248,0.65); }
@@ -251,7 +252,7 @@
       <span><b style="color:#f59e0b">^</b> Spikes (+2 dmg)</span>
       <span><b style="color:#94a3b8">~</b> Cracked (collapses)</span>
       <span><b style="color:#fda4af">*</b> Barrel (3×3 chain)</span>
-      <span><b style="color:#f87171">!N</b> Telegraphed dmg</span>
+      <span><b style="color:#f87171">N</b> Total incoming telegraphed dmg (orange ring = 4+)</span>
     </div>
   </div>
 
@@ -467,6 +468,7 @@ function render() {
       else if (tile === 4) cell.classList.add("cracked");
       else if (tile === 5) cell.classList.add("barrel");
       if (dmg > 0) cell.classList.add("danger");
+      if (dmg >= 4) cell.classList.add("danger-heavy");
 
       const clickDir = dirFromClick(s, x, y);
       if (s.status === 0 && clickDir !== -1 && tile !== 1) {
@@ -512,7 +514,9 @@ function render() {
         if (en.intentActive) {
           if (en.kind === 3) intent = `<span style="color:#2dd4bf">CROSS-BLAST (${en.intentTx},${en.intentTy})</span>`;
           else if (en.kind === 4) intent = `<span style="color:#fb7185">CHARGE-SLAM ${DIR_NAMES[en.intentDir]} ${DIR_ARROWS[en.intentDir]}</span>`;
-          else intent = `<span style="color:#f87171">TELEGRAPH ${DIR_NAMES[en.intentDir]} ${DIR_ARROWS[en.intentDir]}</span>`;
+          else if (en.kind === 1) intent = `<span style="color:#c084fc">LINE BEAM ${DIR_NAMES[en.intentDir]} ${DIR_ARROWS[en.intentDir]} (3 tiles)</span>`;
+          else if (en.kind === 2) intent = `<span style="color:#f59e0b">CLEAVE ${DIR_NAMES[en.intentDir]} ${DIR_ARROWS[en.intentDir]} (3-wide)</span>`;
+          else intent = `<span style="color:#f87171">MELEE ${DIR_NAMES[en.intentDir]} ${DIR_ARROWS[en.intentDir]}</span>`;
         }
         return `<div><b>#${en.id} ${KIND_NAMES[en.kind]}</b> (${en.x},${en.y}) · HP ${en.hp}/${en.maxHp} · ${intent}</div>`;
       }).join("")

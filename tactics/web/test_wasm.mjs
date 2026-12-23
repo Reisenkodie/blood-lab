@@ -132,10 +132,41 @@ for (let i = 0; i < 40; i++) {
   if (st.status === 1 || st.status === 2) break;
 }
 
+// 7b. v3 AI: every enemy phase, surviving enemies reposition AND lock a fresh telegraph,
+// so standing still is punished (idle player dies within a few turns on every seed).
+{
+  let idleDeaths = 0, moveAndLock = 0, phases = 0, threatened = 0, maxTel = 0;
+  const SEEDS = 30;
+  for (let seed = 1n; seed <= BigInt(SEEDS); seed++) {
+    const h = e.game_new_seeded(seed);
+    for (let t = 0; t < 10; t++) {
+      const before = readSnap(h);
+      if (before.status !== 0) break;
+      e.game_action(h, 4, 0); // EndTurn, no player action
+      const after = readSnap(h);
+      phases++;
+      if (after.telegraph.some((d) => d > 0)) threatened++;
+      maxTel = Math.max(maxTel, ...after.telegraph);
+      for (const en of after.enemies) {
+        const prev = before.enemies.find((x) => x.id === en.id);
+        if (prev && prev.alive && en.alive && (prev.x !== en.x || prev.y !== en.y) && en.intentActive) moveAndLock++;
+      }
+      for (const d of after.telegraph) assert.ok(d >= 0, "telegraph damage must be non-negative");
+      if (after.status === 2) { idleDeaths++; assert.ok(t + 1 <= 4, `idle player survived too long on seed ${seed}`); break; }
+    }
+    e.game_free(h);
+  }
+  assert.equal(idleDeaths, SEEDS, "v3: an idle player should die on every seed");
+  assert.ok(moveAndLock > 0, "v3: expected enemies to move and lock a telegraph in the same phase");
+  assert.equal(threatened, phases, "v3: every enemy phase should leave telegraphed threats on the board");
+  assert.ok(maxTel >= 3, "v3: expected overlapping/heavy telegraphs (brute cleave, stacked attacks)");
+  console.log(`v3 AI: idle deaths ${idleDeaths}/${SEEDS}, move+lock events ${moveAndLock}, threatened phases ${threatened}/${phases}, max tile dmg ${maxTel}`);
+}
+
 // 8. Clean up
 assert.equal(e.game_free(h1), 1);
 assert.equal(e.game_free(h1), 0);
 e.blood_free(snapPtr, SNAP_WORDS * 4, 16);
 e.blood_free(logPtr, LOG_CAP, 16);
 
-console.log("ALL V2 WASM ABI TESTS PASSED (0 imports, 0 traps)!");
+console.log("ALL V3 WASM ABI TESTS PASSED (0 imports, 0 traps)!");

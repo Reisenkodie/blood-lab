@@ -18,6 +18,7 @@ priv fn test_arena(rows: [str], px: i32, py: i32, move enemies: Vec<Enemy>) -> G
         score: 0
         relics: 0u32
         bloodthirst_used: false
+        boss_enraged: false
         status: GameStatus.Playing
         enemies: move enemies
         upgrade_choices: []
@@ -79,9 +80,9 @@ test "seeded runs are deterministic and produce valid rooms 1..=5" {
 
         // Room 5 boss encounter spawns Iron Warden + minions cleanly
         let boss = generate_room(777u64, TOTAL_ROOMS)
-        assert boss.enemies.len() == 3u64
+        assert boss.enemies.len() == 4u64
         assert boss.enemies[0u64].kind == EnemyKind.Warden
-        assert boss.enemies[0u64].hp == 10
+        assert boss.enemies[0u64].hp == 12
     }
 }
 
@@ -259,12 +260,12 @@ test "bomber cross-blast telegraph deals friendly fire and triggers barrels" {
         assert telegraph_damage_at(g, 3, 3) >= 2
         assert telegraph_damage_at(g, 4, 3) == 2
 
-        // Player steps West out of cross-blast to (1,3)
-        assert apply_action(mut g, .Move(.West))
-        assert apply_action(mut g, .Move(.West))
+        // Player steps South twice to (3,5): clear of the cross AND the Lancer's 3-tile line along row 3
+        assert apply_action(mut g, .Move(.South))
+        assert apply_action(mut g, .Move(.South))
         assert apply_action(mut g, .EndTurn)
-        // Bomber's cross-blast kills Lancer at (4,3)!
-        assert !g.enemies[1u64].alive
+        // Bomber's cross-blast hits Lancer at (4,3) for 2 (3 HP -> 1 HP)!
+        assert g.enemies[1u64].alive && g.enemies[1u64].hp == 1
         assert g.player_hp == PLAYER_MAX_HP
         assert_invariants(g)
     }
@@ -284,6 +285,7 @@ test "clearing room 1 enters upgrade pick phase and applies chosen relic" {
         ]
         let enemies: Vec<Enemy> = [make_enemy(1, .Lancer, 3, 2)]
         let g = test_arena(rows, 3, 3, move enemies)
+        assert apply_action(mut g, .Strike(.North))
         assert apply_action(mut g, .Strike(.North))
         assert g.status == GameStatus.ChooseUpgrade
         assert g.upgrade_choices.len() == 3u64
@@ -332,6 +334,7 @@ test "property: 220 procedural seeds produce valid connected rooms 1..=5" {
                 score: 0
                 relics: 0u32
                 bloodthirst_used: false
+                boss_enraged: false
                 status: GameStatus.Playing
                 enemies: spec.enemies
                 upgrade_choices: []
@@ -411,5 +414,162 @@ test "property: 150 random v2 action sequences preserve all invariants" {
             }
             ok
         }
+    }
+}
+
+test "enemies move AND lock a new telegraph in the same enemy phase" {
+    provide { NullSink } {
+        let rows = [
+            "########",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "########",
+        ]
+        // Grunt far away at (1,1); player at (6,6). Grunt cannot attack yet.
+        let enemies: Vec<Enemy> = [make_enemy(1, .Grunt, 1, 1)]
+        let g = test_arena(rows, 6, 6, move enemies)
+        assert !g.enemies[0u64].intent_active
+        assert apply_action(mut g, .EndTurn)
+        // Moved up to 2 tiles toward the player...
+        let e = g.enemies[0u64]
+        let moved = abs_i32(e.x - 1) + abs_i32(e.y - 1)
+        assert moved == 2
+        // ...and after a few turns it closes in and locks a telegraph on the same phase it moved.
+        let locked_after_moving = false
+        for _ in 0u64..6u64 {
+            let before = g.enemies[0u64]
+            let _ = apply_action(mut g, .EndTurn)
+            let after = g.enemies[0u64]
+            if after.intent_active && (before.x != after.x || before.y != after.y) {
+                locked_after_moving = true
+            }
+        }
+        assert locked_after_moving
+        assert g.enemies[0u64].intent_active
+        assert_invariants(g)
+    }
+}
+
+test "brute frontal cleave threatens all 3 arc tiles" {
+    provide { NullSink } {
+        let rows = [
+            "########",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "########",
+        ]
+        // Brute at (3,3) facing South toward player at (3,4): cleave hits (3,4), (2,4), (4,4)
+        let enemies: Vec<Enemy> = [make_enemy(1, .Brute, 3, 3)]
+        let g = test_arena(rows, 3, 4, move enemies)
+        assert g.enemies[0u64].intent_active
+        assert g.enemies[0u64].intent_dir == Dir.South
+        assert telegraph_damage_at(g, 3, 4) == 3
+        assert telegraph_damage_at(g, 2, 4) == 3
+        assert telegraph_damage_at(g, 4, 4) == 3
+        assert telegraph_damage_at(g, 3, 5) == 0
+        assert telegraph_damage_at(g, 2, 3) == 0
+    }
+}
+
+test "lancer 3-tile piercing line and bomber cross cover their full patterns" {
+    provide { NullSink } {
+        let rows = [
+            "########",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "#......#",
+            "########",
+        ]
+        let enemies: Vec<Enemy> = [
+            make_enemy(1, .Lancer, 3, 1),
+            make_enemy(2, .Bomber, 6, 4),
+        ]
+        let g = test_arena(rows, 3, 4, move enemies)
+        // Lancer at (3,1) fires South: (3,2), (3,3), (3,4)
+        assert telegraph_damage_at(g, 3, 2) == 2
+        assert telegraph_damage_at(g, 3, 3) == 4 // Lancer 2 + Bomber cross arm 2
+        assert telegraph_damage_at(g, 3, 4) == 4 // Lancer 2 + Bomber center 2
+        // Bomber at (6,4), dist 3: cross centered on (3,4)
+        assert g.enemies[1u64].intent_active
+        assert telegraph_damage_at(g, 4, 4) == 2
+        assert telegraph_damage_at(g, 3, 5) == 2
+        assert telegraph_damage_at(g, 2, 4) == 2
+    }
+}
+
+test "boss phase 2 summons a reinforcement safely at <= 6 hp, once" {
+    provide { NullSink } {
+        let spec = generate_room(777u64, TOTAL_ROOMS)
+        let g = Game {
+            seed: 777u64
+            rng_state: 777u64
+            tiles: spec.tiles
+            player_x: spec.player_x
+            player_y: spec.player_y
+            player_hp: PLAYER_MAX_HP
+            player_max_hp: PLAYER_MAX_HP
+            shield: 0
+            counter_shove: false
+            ap: MAX_AP
+            room: TOTAL_ROOMS
+            turn: 1
+            kills: 0
+            score: 0
+            relics: 0u32
+            bloodthirst_used: false
+            boss_enraged: false
+            status: GameStatus.Playing
+            enemies: spec.enemies
+            upgrade_choices: []
+            can_undo: false
+            undo_snap: .None
+            log: []
+        }
+        reposition_and_lock(mut g)
+        let before = g.enemies.len()
+        // Chip the Warden (index 0) down to 6 HP
+        let w = g.enemies[0u64]
+        assert w.kind == EnemyKind.Warden
+        let guard: i32 = 0
+        while g.enemies[0u64].hp > 6 && guard < 10 {
+            let b = g.enemies[0u64]
+            // stand next to boss and strike
+            g.player_x = b.x
+            g.player_y = b.y + 1
+            if tile_at(g, g.player_x, g.player_y) == Tile.Wall || tile_at(g, g.player_x, g.player_y) == Tile.Pit || tile_at(g, g.player_x, g.player_y) == Tile.Barrel || enemy_index_at(g, g.player_x, g.player_y) is .Some(_) {
+                g.player_y = b.y - 1
+            }
+            g.ap = MAX_AP
+            let d = if g.player_y > b.y { Dir.North } else { Dir.South }
+            let _ = apply_action(mut g, .Strike(d))
+            guard += 1
+        }
+        assert g.enemies[0u64].hp <= 6
+        assert g.boss_enraged
+        assert g.enemies.len() == before + 1u64
+        let s = g.enemies[before]
+        assert s.alive
+        let st = tile_at(g, s.x, s.y)
+        assert st != Tile.Wall && st != Tile.Pit && st != Tile.Barrel
+        assert !(s.x == g.player_x && s.y == g.player_y)
+        // Hit again: no second summon
+        let b = g.enemies[0u64]
+        g.player_x = b.x
+        g.player_y = b.y + 1
+        g.ap = MAX_AP
+        let _ = apply_action(mut g, .Strike(.North))
+        assert g.enemies.len() == before + 1u64
+        assert_invariants(g)
     }
 }

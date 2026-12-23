@@ -33,7 +33,9 @@ pub fn render_board(g: Game, use_ansi: bool) -> str {
     for y in 0i32..GRID_H {
         out.push(" $y ")
         for x in 0i32..GRID_W {
-            let danger = telegraph_damage_at(g, x, y) > 0
+            let dmg_here = telegraph_damage_at(g, x, y)
+            let danger = dmg_here > 0
+            let dmg_ch = if dmg_here > 9 { "+" } else if dmg_here > 0 { "${dmg_here}" } else { "!" }
             let pre = if danger { bg_danger } else { "" }
             if x == g.player_x && y == g.player_y {
                 out.push("${pre}${bold}${cyan}@")
@@ -63,7 +65,7 @@ pub fn render_board(g: Game, use_ansi: bool) -> str {
                     .Spikes => "${pre}${yellow}^${reset}"
                     .Cracked => "${pre}${dim}~${reset}"
                     .Barrel => "${pre}${red}*${reset}"
-                    .Floor => if danger { "${bg_danger}!${reset}" } else { "${dim}.${reset}" }
+                    .Floor => if danger { "${bg_danger}${dmg_ch}${reset}" } else { "${dim}.${reset}" }
                 }
                 out.push("${cell} ")
             }
@@ -96,9 +98,13 @@ pub fn render_board(g: Game, use_ansi: bool) -> str {
             if e.kind == EnemyKind.Bomber {
                 "${red}CROSS-BLAST at (${e.intent_tx},${e.intent_ty}) (${e.kind.damage()} dmg)${reset}"
             } else if e.kind == EnemyKind.Warden {
-                "${red}CHARGE-SLAM ${e.intent_dir.label()} (${e.kind.damage()} dmg + shockwave)${reset}"
+                "${red}CHARGE-SLAM ${e.intent_dir.label()} (3 dmg line + 2 dmg shockwave flanks)${reset}"
+            } else if e.kind == EnemyKind.Lancer {
+                "${red}TELEGRAPH ${e.intent_dir.label()} 3-tile LINE BEAM (2 dmg, piercing)${reset}"
+            } else if e.kind == EnemyKind.Brute {
+                "${red}TELEGRAPH ${e.intent_dir.label()} 3-wide CLEAVE (3 dmg)${reset}"
             } else {
-                "${red}TELEGRAPH ${e.intent_dir.label()} (${e.kind.damage()} dmg, rng ${e.kind.range()})${reset}"
+                "${red}TELEGRAPH ${e.intent_dir.label()} MELEE (2 dmg)${reset}"
             }
         } else {
             "${dim}advancing${reset}"
