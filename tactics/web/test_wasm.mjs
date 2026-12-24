@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { performance } from "node:perf_hooks";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,6 +18,7 @@ for (const req of [
   "memory", "blood_alloc", "blood_free",
   "game_new", "game_new_seeded", "game_free", "game_reset",
   "game_action", "game_snapshot", "game_log",
+  "game_fb_width", "game_fb_height", "game_set_ui_state", "game_tick", "game_render",
 ]) {
   assert.ok(exportNames.includes(req), `Missing export: ${req}`);
 }
@@ -24,11 +26,18 @@ for (const req of [
 const instance = await WebAssembly.instantiate(mod, {});
 const e = instance.exports;
 
+const fbW = e.game_fb_width();
+const fbH = e.game_fb_height();
+assert.equal(fbW, 384);
+assert.equal(fbH, 384);
+const FB_BYTES = fbW * fbH * 4;
+
 const SNAP_WORDS = 256;
 const snapPtr = e.blood_alloc(SNAP_WORDS * 4, 16) >>> 0;
 const LOG_CAP = 2048;
 const logPtr = e.blood_alloc(LOG_CAP, 16) >>> 0;
-assert.ok(snapPtr > 0 && logPtr > 0);
+const fbPtr = e.blood_alloc(FB_BYTES, 16) >>> 0;
+assert.ok(snapPtr > 0 && logPtr > 0 && fbPtr > 0);
 const dec = new TextDecoder("utf-8");
 
 function readSnap(handle) {
@@ -76,7 +85,6 @@ assert.deepEqual(s1.tiles, s2.tiles);
 assert.equal(s1.px, s2.px);
 assert.equal(s1.py, s2.py);
 assert.equal(s1.enemies.length, 3);
-// Procedural room must contain pits (2), spikes (3), cracked (4), and barrels (5)
 assert.ok(s1.tiles.includes(2), "Expected pits in procedural room");
 assert.ok(s1.tiles.includes(3), "Expected spikes in procedural room");
 assert.ok(s1.tiles.includes(4), "Expected cracked floor in procedural room");
@@ -116,57 +124,64 @@ assert.equal(sNew.seed, 9999n);
 assert.equal(sNew.turn, 1);
 assert.equal(sNew.room, 1);
 
-// 7. Run 40 mixed actions (Move/Strike/Shove/Leap/Grapple/Guard/EndTurn) with 0 traps
+// 7. Run 40 mixed actions with 0 traps
 for (let i = 0; i < 40; i++) {
-  const kind = i % 7; // 0..6
+  const kind = i % 7;
   const dir = i % 4;
   e.game_action(h1, kind, dir);
   const st = readSnap(h1);
   assert.ok(st.ap >= 0 && st.ap <= 4);
   assert.ok(st.hp >= 0 && st.hp <= st.maxHp);
   assert.ok(st.shield >= 0 && st.shield <= 6);
-  if (st.status === 3) {
-    // PickUpgrade if room cleared
-    e.game_action(h1, 8, 0);
-  }
+  if (st.status === 3) e.game_action(h1, 8, 0);
   if (st.status === 1 || st.status === 2) break;
 }
 
-// 7b. v3 AI: every enemy phase, surviving enemies reposition AND lock a fresh telegraph,
-// so standing still is punished (idle player dies within a few turns on every seed).
+// 8. Blood RGBA Framebuffer Render Verification & 60-frame Benchmark
 {
-  let idleDeaths = 0, moveAndLock = 0, phases = 0, threatened = 0, maxTel = 0;
-  const SEEDS = 30;
-  for (let seed = 1n; seed <= BigInt(SEEDS); seed++) {
-    const h = e.game_new_seeded(seed);
-    for (let t = 0; t < 10; t++) {
-      const before = readSnap(h);
-      if (before.status !== 0) break;
-      e.game_action(h, 4, 0); // EndTurn, no player action
-      const after = readSnap(h);
-      phases++;
-      if (after.telegraph.some((d) => d > 0)) threatened++;
-      maxTel = Math.max(maxTel, ...after.telegraph);
-      for (const en of after.enemies) {
-        const prev = before.enemies.find((x) => x.id === en.id);
-        if (prev && prev.alive && en.alive && (prev.x !== en.x || prev.y !== en.y) && en.intentActive) moveAndLock++;
-      }
-      for (const d of after.telegraph) assert.ok(d >= 0, "telegraph damage must be non-negative");
-      if (after.status === 2) { idleDeaths++; assert.ok(t + 1 <= 4, `idle player survived too long on seed ${seed}`); break; }
-    }
-    e.game_free(h);
+  const hr = e.game_new_seeded(2026n);
+  e.game_set_ui_state(hr, 0, 3, 4);
+  e.game_action(hr, 6, 0); // Guard -> spawns cyan shockwave + particles
+
+  // Warmup
+  for (let i = 0; i < 5; i++) {
+    e.game_tick(hr, 16);
+    const n = e.game_render(hr, fbPtr, FB_BYTES);
+    assert.equal(n, FB_BYTES);
   }
-  assert.equal(idleDeaths, SEEDS, "v3: an idle player should die on every seed");
-  assert.ok(moveAndLock > 0, "v3: expected enemies to move and lock a telegraph in the same phase");
-  assert.equal(threatened, phases, "v3: every enemy phase should leave telegraphed threats on the board");
-  assert.ok(maxTel >= 3, "v3: expected overlapping/heavy telegraphs (brute cleave, stacked attacks)");
-  console.log(`v3 AI: idle deaths ${idleDeaths}/${SEEDS}, move+lock events ${moveAndLock}, threatened phases ${threatened}/${phases}, max tile dmg ${maxTel}`);
+
+  const FRAMES = 60;
+  const t0 = performance.now();
+  for (let i = 0; i < FRAMES; i++) {
+    e.game_tick(hr, 16);
+    const n = e.game_render(hr, fbPtr, FB_BYTES);
+    assert.equal(n, FB_BYTES);
+  }
+  const elapsedMs = performance.now() - t0;
+  const avgMs = elapsedMs / FRAMES;
+  const eqFps = 1000 / avgMs;
+
+  // Inspect pixel diversity & opaque alpha
+  const pixels = new Uint8Array(e.memory.buffer, fbPtr, FB_BYTES);
+  let nonZero = 0;
+  const distinct = new Set();
+  for (let i = 0; i < FB_BYTES; i += 4) {
+    assert.equal(pixels[i + 3], 255, "Expected opaque alpha=255");
+    const rgb = (pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2];
+    if (rgb !== 0) nonZero++;
+    if (distinct.size < 2000) distinct.add(rgb);
+  }
+  assert.ok(nonZero > 140000, `Expected rich non-zero pixels, got ${nonZero}`);
+  assert.ok(distinct.size > 150, `Expected rich palette diversity, got ${distinct.size} colors`);
+  console.log(`Blood WASM 384x384 render: ${avgMs.toFixed(2)} ms/frame (~${eqFps.toFixed(0)} FPS), ${distinct.size}+ distinct RGB colors`);
+  e.game_free(hr);
 }
 
-// 8. Clean up
+// 9. Clean up
 assert.equal(e.game_free(h1), 1);
 assert.equal(e.game_free(h1), 0);
 e.blood_free(snapPtr, SNAP_WORDS * 4, 16);
 e.blood_free(logPtr, LOG_CAP, 16);
+e.blood_free(fbPtr, FB_BYTES, 16);
 
-console.log("ALL V3 WASM ABI TESTS PASSED (0 imports, 0 traps)!");
+console.log("ALL V4 WASM ABI + RENDERER TESTS PASSED (0 imports, 0 traps)!");

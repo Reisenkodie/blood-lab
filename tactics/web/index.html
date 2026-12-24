@@ -2,87 +2,117 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Blood Tactics v2 — Roguelike WASM Skirmish</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Blood Tactics — Blood WASM Framebuffer Edition</title>
 <style>
   :root {
-    --bg: #0c0e14;
-    --panel: #151924;
-    --panel2: #10131c;
-    --border: #272f42;
+    --bg: #090b10;
+    --panel: #131722;
+    --panel2: #0d1018;
+    --border: #252d40;
     --text: #e8ecf5;
     --muted: #8b96ad;
     --accent: #38bdf8;
     --danger: #ef4444;
     --warn: #f59e0b;
-    --ok: #22c55e;
+    --ok: #34d399;
     --purple: #c084fc;
-    --barrel: #fb7185;
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body {
     margin: 0;
     min-height: 100vh;
-    background: radial-gradient(circle at top, #181f30 0%, var(--bg) 62%);
+    background: radial-gradient(circle at 50% 0%, #1b2236 0%, var(--bg) 65%);
     color: var(--text);
     font: 14px/1.45 system-ui, -apple-system, sans-serif;
     display: flex;
     justify-content: center;
-    padding: 18px;
+    padding: 12px;
   }
   .app {
     width: 100%;
-    max-width: 890px;
+    max-width: 920px;
     display: grid;
-    grid-template-columns: 1fr 305px;
-    gap: 18px;
+    grid-template-columns: minmax(0, 1fr) 310px;
+    gap: 16px;
     align-items: start;
   }
-  @media (max-width: 780px) {
-    .app { grid-template-columns: 1fr; }
+  @media (max-width: 800px) {
+    body { padding: 8px; }
+    .app { grid-template-columns: 1fr; gap: 12px; }
   }
   .card {
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 13px;
-    padding: 14px;
-    box-shadow: 0 12px 34px rgba(0,0,0,0.4);
+    border-radius: 14px;
+    padding: 13px;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.45);
   }
   .top-row {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     flex-wrap: wrap;
     margin-bottom: 4px;
   }
-  h1 { margin: 0; font-size: 20px; letter-spacing: 0.4px; }
-  .seed-bar { display: flex; gap: 6px; align-items: center; }
+  h1 {
+    margin: 0;
+    font-size: 19px;
+    letter-spacing: 0.4px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .badge {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    color: #7dd3fc;
+  }
+  .seed-bar { display: flex; gap: 5px; align-items: center; }
   .seed-bar input {
-    width: 92px;
+    width: 84px;
     background: var(--panel2);
     border: 1px solid var(--border);
     border-radius: 7px;
     color: var(--text);
-    padding: 4px 8px;
+    padding: 4px 7px;
     font: 600 12px ui-monospace, monospace;
   }
   .seed-bar button { padding: 5px 8px; font-size: 12px; }
-  .subtitle { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+  .subtitle {
+    color: var(--muted);
+    font-size: 12px;
+    margin-bottom: 9px;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .perf-tag {
+    font: 600 11px ui-monospace, monospace;
+    color: #6ee7b7;
+  }
   .hud {
     display: flex;
     flex-wrap: wrap;
-    gap: 7px;
-    margin-bottom: 10px;
+    gap: 6px;
+    margin-bottom: 8px;
     font-variant-numeric: tabular-nums;
   }
   .pill {
     background: var(--panel2);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 4px 9px;
-    font-weight: 600;
-    font-size: 12.5px;
+    padding: 4px 8px;
+    font-weight: 700;
+    font-size: 12px;
   }
   .pill.hp { color: var(--ok); }
   .pill.shield { color: #7dd3fc; border-color: #0369a1; }
@@ -92,8 +122,8 @@
     display: flex;
     flex-wrap: wrap;
     gap: 5px;
-    margin-bottom: 10px;
-    min-height: 22px;
+    margin-bottom: 8px;
+    min-height: 20px;
   }
   .relic-chip {
     background: #231e12;
@@ -104,202 +134,214 @@
     font-size: 11px;
     font-weight: 600;
   }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(8, 1fr);
-    gap: 4px;
-    aspect-ratio: 1;
+  .board-wrap {
+    position: relative;
     width: 100%;
-    max-width: 500px;
+    max-width: 528px;
     margin: 0 auto;
+    aspect-ratio: 1;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 2px solid #2d364d;
+    background: #07080d;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255,255,255,0.05);
+  }
+  canvas#board {
+    display: block;
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    cursor: pointer;
+    touch-action: manipulation;
     user-select: none;
   }
-  .cell {
-    position: relative;
-    border-radius: 7px;
-    border: 1px solid #23293a;
-    background: #131722;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    transition: transform 0.08s ease, border-color 0.1s ease, background 0.1s ease;
+  .banner {
+    display: none;
+    margin-top: 10px;
+    padding: 9px 12px;
+    border-radius: 9px;
     font-weight: 700;
-    font-size: 18px;
+    text-align: center;
+    font-size: 13.5px;
   }
-  .cell:hover { border-color: #4f5b7a; transform: translateY(-1px); }
-  .cell.wall { background: #262d40; border-color: #364059; color: #5b6682; cursor: default; }
-  .cell.wall:hover { transform: none; border-color: #364059; }
-  .cell.pit { background: #07080c; border-color: #4c1d95; color: #a855f7; box-shadow: inset 0 0 14px rgba(168,85,247,0.4); }
-  .cell.spikes { background: #231a12; border-color: #92400e; color: #f59e0b; }
-  .cell.cracked {
-    background: repeating-linear-gradient(135deg, #171b27, #171b27 6px, #1e2436 6px, #1e2436 12px);
-    border-color: #475569;
-    color: #94a3b8;
+  .banner.victory { display: block; background: rgba(34,197,94,0.16); border: 1px solid #16a34a; color: #86efac; }
+  .banner.defeat { display: block; background: rgba(239,68,68,0.16); border: 1px solid #dc2626; color: #fca5a5; }
+
+  .section-title {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.7px;
+    color: var(--muted);
+    margin: 0 0 7px;
+    font-weight: 700;
   }
-  .cell.barrel {
-    background: radial-gradient(circle, #4c1d24 0%, #241016 75%);
-    border-color: #e11d48;
-    color: #fda4af;
-    box-shadow: inset 0 0 10px rgba(244,63,94,0.35);
-  }
-  .cell.danger-heavy { box-shadow: inset 0 0 0 3px rgba(251,146,60,0.95), inset 0 0 22px rgba(239,68,68,0.6); }
-  .cell.danger { box-shadow: inset 0 0 0 2px rgba(239,68,68,0.9), inset 0 0 16px rgba(239,68,68,0.38); }
-  .cell.targetable { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-  .entity-player { color: var(--accent); font-size: 22px; text-shadow: 0 0 10px rgba(56,189,248,0.65); }
-  .entity-grunt { color: #f87171; }
-  .entity-lancer { color: var(--purple); }
-  .entity-brute { color: var(--warn); }
-  .entity-bomber { color: #2dd4bf; }
-  .entity-warden { color: #fb7185; font-size: 21px; text-shadow: 0 0 10px rgba(251,113,133,0.7); }
-  .hp-tag {
-    position: absolute; bottom: 2px; right: 3px;
-    font-size: 10px; font-weight: 700; color: #fff;
-    background: rgba(0,0,0,0.7); padding: 0 3px; border-radius: 3px;
-  }
-  .intent-tag { position: absolute; top: 2px; left: 4px; font-size: 10px; color: #fca5a5; }
-  .danger-tag { position: absolute; top: 2px; right: 3px; font-size: 10px; color: #f87171; }
-  .modes {
+  .btn-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 6px;
-    margin-bottom: 8px;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+    margin-bottom: 10px;
   }
   button {
-    background: #1d2332;
+    background: var(--panel2);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 7px 9px;
+    border-radius: 9px;
+    padding: 9px 10px;
     font: 600 12.5px/1.2 system-ui, sans-serif;
     cursor: pointer;
+    transition: border-color 0.12s, background 0.12s, transform 0.06s;
+    touch-action: manipulation;
   }
-  button:hover:not(:disabled) { border-color: #5a6788; }
+  button:hover:not(:disabled) { border-color: #5c6b8f; background: #181e2d; }
+  button:active:not(:disabled) { transform: scale(0.98); }
   button:disabled { opacity: 0.42; cursor: not-allowed; }
-  button.active { background: #0c4a6e; border-color: var(--accent); color: #e0f2fe; }
-  .action-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
-  button.guard-btn { background: #102a3d; border-color: #0284c7; color: #bae6fd; }
-  button.undo-btn { background: #262038; border-color: #7c3aed; color: #ddd6fe; }
-  button.end-turn { width: 100%; background: #3f1d2e; border-color: #be123c; color: #ffe4e6; margin-bottom: 6px; }
-  button.reset { width: 100%; background: #171b26; color: var(--muted); }
-  .section-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.7px; color: var(--muted); margin: 11px 0 5px; }
-  .enemy-list, .log-box {
+  button.active { border-color: var(--accent); background: rgba(56,189,248,0.18); color: #e0f2fe; }
+  button.act-strike.active { border-color: #f87171; background: rgba(248,113,113,0.18); color: #fee2e2; }
+  button.act-shove.active { border-color: #fbbf24; background: rgba(251,191,36,0.18); color: #fef3c7; }
+  button.act-leap.active { border-color: #34d399; background: rgba(52,211,153,0.18); color: #d1fae5; }
+  button.act-grapple.active { border-color: #c084fc; background: rgba(192,132,252,0.18); color: #f3e8ff; }
+  button.span2 { grid-column: span 2; }
+  button.primary { background: #1d4ed8; border-color: #3b82f6; color: #fff; }
+  button.primary:hover:not(:disabled) { background: #2563eb; }
+  button.guard-btn { border-color: #0369a1; color: #7dd3fc; }
+  button.undo-btn { border-color: #6d28d9; color: #ddd6fe; }
+
+  .enemies-list {
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-bottom: 11px;
+  }
+  .enemies-list b { color: var(--text); }
+  .log {
     background: var(--panel2);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 9px;
     padding: 8px 10px;
-    font-size: 12px;
-    line-height: 1.48;
+    font: 11.5px/1.45 ui-monospace, monospace;
+    color: #cbd5e1;
+    min-height: 88px;
+    max-height: 145px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    margin-bottom: 10px;
   }
-  .log-box { min-height: 115px; white-space: pre-wrap; color: #cbd5e1; font-family: ui-monospace, monospace; font-size: 11px; }
-  .banner { margin-bottom: 10px; padding: 9px 12px; border-radius: 8px; font-weight: 700; display: none; }
-  .banner.victory { display: block; background: rgba(34,197,94,0.18); border: 1px solid var(--ok); color: #bbf7d0; }
-  .banner.defeat { display: block; background: rgba(239,68,68,0.18); border: 1px solid var(--danger); color: #fecaca; }
-  .legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; color: var(--muted); font-size: 11px; justify-content: center; }
-  .help { color: var(--muted); font-size: 11px; margin-top: 9px; }
-  kbd { background: #0d1018; border: 1px solid #353d52; border-radius: 4px; padding: 1px 4px; font-size: 10.5px; color: #e2e8f0; }
+  .hint {
+    font-size: 11.5px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
 
-  /* Upgrade Modal */
+  /* Relic upgrade modal */
   .modal-backdrop {
-    position: fixed; inset: 0; background: rgba(5, 7, 12, 0.8);
-    display: none; align-items: center; justify-content: center; padding: 20px; z-index: 50;
+    position: fixed;
+    inset: 0;
+    background: rgba(5, 7, 12, 0.78);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    z-index: 50;
   }
   .modal-backdrop.open { display: flex; }
   .modal {
-    background: #171c29; border: 1px solid #3b4663; border-radius: 14px;
-    padding: 20px; max-width: 620px; width: 100%; box-shadow: 0 20px 60px rgba(0,0,0,0.65);
+    width: 100%;
+    max-width: 440px;
+    background: var(--panel);
+    border: 1px solid #854d0e;
+    border-radius: 14px;
+    padding: 18px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.65);
   }
-  .modal h2 { margin: 0 0 4px; font-size: 18px; color: #fde68a; }
-  .modal p { margin: 0 0 14px; color: var(--muted); font-size: 13px; }
-  .upg-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-  @media (max-width: 600px) { .upg-cards { grid-template-columns: 1fr; } }
+  .modal h2 { margin: 0 0 6px; font-size: 18px; color: #fde68a; }
+  .modal p { margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+  .upg-cards { display: flex; flex-direction: column; gap: 9px; }
   .upg-card {
-    background: #111520; border: 1px solid #35405c; border-radius: 10px;
-    padding: 12px; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 6px;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 11px 13px;
+    border-color: #713f12;
+    background: #1b1710;
   }
-  .upg-card:hover { border-color: var(--warn); background: #1a2030; }
-  .upg-title { font-weight: 700; color: #fef08a; font-size: 14px; }
-  .upg-desc { color: #cbd5e1; font-size: 12px; font-weight: 400; }
+  .upg-card:hover { border-color: #f59e0b; background: #261f13; }
+  .upg-title { font-weight: 700; color: #fde68a; font-size: 14px; }
+  .upg-desc { font-size: 12px; color: #cbd5e1; font-weight: 400; }
 </style>
 </head>
 <body>
 <div class="app">
   <div class="card">
     <div class="top-row">
-      <h1>BLOOD TACTICS <span style="font-size:12px;color:var(--accent)">v2</span></h1>
+      <h1>Blood Tactics <span class="badge">Blood WASM GFX</span></h1>
       <div class="seed-bar">
-        <label style="font-size:12px;color:var(--muted)" for="seed-input">Seed</label>
-        <input id="seed-input" type="number" min="1" value="2026">
-        <button id="btn-seed">Load</button>
-        <button id="btn-rand-seed">New Seed</button>
+        <input id="seed-input" type="number" min="1" value="2026" aria-label="Seed">
+        <button id="btn-seed" title="Load Seed">Seed</button>
+        <button id="btn-rand-seed" title="Random Seed">🎲</button>
       </div>
     </div>
-    <div class="subtitle">Seeded 5-Room Roguelike Tactics · Blood 0.0.20 compiled to 0-import WebAssembly (<code>tactics.wasm</code>)</div>
-    <div id="banner" class="banner"></div>
+    <div class="subtitle">
+      <span id="hud-room">Room 1/5</span>
+      <span class="perf-tag" id="hud-perf">384×384 RGBA · -- ms</span>
+    </div>
     <div class="hud">
-      <div class="pill" id="hud-room">Room 1/5</div>
-      <div class="pill hp" id="hud-hp">HP 6/6</div>
-      <div class="pill shield" id="hud-shield" style="display:none">Shield +0</div>
-      <div class="pill ap" id="hud-ap">AP 3/3</div>
-      <div class="pill" id="hud-turn">Turn 1</div>
-      <div class="pill score" id="hud-score">Score 0</div>
+      <span class="pill hp" id="hud-hp">HP 6/6</span>
+      <span class="pill shield" id="hud-shield" style="display:none">Shield +0</span>
+      <span class="pill ap" id="hud-ap">AP 3/3</span>
+      <span class="pill" id="hud-turn">Turn 1</span>
+      <span class="pill score" id="hud-score">Score 0</span>
     </div>
-    <div id="relics" class="relic-bar"></div>
-    <div id="grid" class="grid"></div>
-    <div class="legend">
-      <span><b style="color:#a855f7">O</b> Pit (instant kill)</span>
-      <span><b style="color:#f59e0b">^</b> Spikes (+2 dmg)</span>
-      <span><b style="color:#94a3b8">~</b> Cracked (collapses)</span>
-      <span><b style="color:#fda4af">*</b> Barrel (3×3 chain)</span>
-      <span><b style="color:#f87171">N</b> Total incoming telegraphed dmg (orange ring = 4+)</span>
+    <div class="relic-bar" id="relics"></div>
+    <div class="board-wrap">
+      <canvas id="board" width="384" height="384"></canvas>
     </div>
+    <div class="banner" id="banner"></div>
   </div>
 
   <div class="card">
-    <div class="section-title" style="margin-top:0">Directional Abilities</div>
-    <div class="modes">
+    <p class="section-title">Abilities (Tap Board or WASD)</p>
+    <div class="btn-grid">
       <button id="m-0" class="active">1 · Move (1)</button>
-      <button id="m-1">2 · Strike (1)</button>
-      <button id="m-2">3 · Shove (1)</button>
-      <button id="m-3">4 · Leap (2)</button>
-      <button id="m-5" style="grid-column:span 2">5 · Grapple Pull (1 AP, Rng 3)</button>
+      <button id="m-1" class="act-strike">2 · Strike (1)</button>
+      <button id="m-2" class="act-shove">3 · Shove (1)</button>
+      <button id="m-3" class="act-leap">4 · Leap (2)</button>
+      <button id="m-5" class="act-grapple span2">5 · Grapple Pull (1 AP, Rng 3)</button>
+      <button id="btn-guard" class="guard-btn">B · Guard (+2 Shd)</button>
+      <button id="btn-undo" class="undo-btn">U · Undo Turn</button>
+      <button id="btn-end" class="primary">Space · End Turn</button>
+      <button id="btn-reset">R · Reset</button>
     </div>
-    <div class="action-row">
-      <button class="guard-btn" id="btn-guard">B · Guard (+2 Shd)</button>
-      <button class="undo-btn" id="btn-undo" disabled>U · Undo Turn</button>
-    </div>
-    <button class="end-turn" id="btn-end">End Turn (Space / E)</button>
-    <button class="reset" id="btn-reset">Restart Same Seed (R)</button>
 
-    <div class="section-title">Enemies &amp; Telegraphs</div>
-    <div id="enemies" class="enemy-list">Loading WASM...</div>
+    <p class="section-title">Active Threats</p>
+    <div class="enemies-list" id="enemies"></div>
 
-    <div class="section-title">Combat Log</div>
-    <div id="log" class="log-box"></div>
+    <p class="section-title">Combat Log</p>
+    <div class="log" id="log"></div>
 
-    <div class="help">
-      Click highlighted tiles or use <kbd>1</kbd>-<kbd>5</kbd> + <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>.<br>
-      <kbd>B</kbd> Guard counter-shoves melee foes. <kbd>U</kbd> rewinds your turn before <kbd>Space</kbd> End Turn.
+    <div class="hint">
+      <b>Blood-rendered 60fps board:</b> tiles, lighting, pixel sprites, telegraphs, particles, shockwaves &amp; screen shake are rasterized directly by Blood WebAssembly (0 imports).<br>
+      <b>Tips:</b> Shove or Grapple foes into Pits, Spikes, Walls, or Explosive Barrels — and redirect locked enemy telegraphs into friendly fire!
     </div>
   </div>
 </div>
 
-<div id="upg-modal" class="modal-backdrop">
+<div class="modal-backdrop" id="upg-modal">
   <div class="modal">
-    <h2>Room Cleared! Choose a Tactical Relic</h2>
-    <p>You also recover +2 HP before entering the next arena.</p>
-    <div id="upg-cards" class="upg-cards"></div>
+    <h2>Room Cleared — Choose a Relic</h2>
+    <p>Pick one upgrade before descending into the next chamber (or press 1, 2, 3):</p>
+    <div class="upg-cards" id="upg-cards"></div>
   </div>
 </div>
 
 <script type="module">
-const ROOM_NAMES = ["", "The Pitfall Hall", "Powder & Spikes", "Cracked Catacombs", "The Killbox", "Sanctum of the Iron Warden"];
+const ROOM_NAMES = ["", "The Outer Crypt", "Spike Vault", "Powder Magazine", "Chasm Crossing", "Sanctum of the Iron Warden"];
 const KIND_NAMES = ["Grunt", "Lancer", "Brute", "Bomber", "Iron Warden"];
-const KIND_CH = ["G", "L", "B", "M", "W"];
-const KIND_CLS = ["entity-grunt", "entity-lancer", "entity-brute", "entity-bomber", "entity-warden"];
-const DIR_ARROWS = ["↑", "↓", "→", "←"];
 const DIR_NAMES = ["N", "S", "E", "W"];
+const DIR_ARROWS = ["↑", "↓", "→", "←"];
 const RELICS = [
   { name: "Heavy Boots", desc: "Shove pushes 2 tiles instead of 1" },
   { name: "Bloodthirst", desc: "+1 AP on your first kill each turn" },
@@ -310,17 +352,31 @@ const RELICS = [
 ];
 
 const resp = await fetch("./tactics.wasm");
-const bytes = await resp.arrayBuffer();
-const { instance: { exports: e } } = await WebAssembly.instantiate(bytes, {});
+const wasmBytes = await resp.arrayBuffer();
+const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+const e = instance.exports;
+
+const FB_W = e.game_fb_width();
+const FB_H = e.game_fb_height();
+const FB_BYTES = FB_W * FB_H * 4;
 
 const SNAP_WORDS = 256;
-const snapPtr = e.blood_alloc(SNAP_WORDS * 4, 16) >>> 0;
 const LOG_CAP = 2048;
+const snapPtr = e.blood_alloc(SNAP_WORDS * 4, 16) >>> 0;
 const logPtr = e.blood_alloc(LOG_CAP, 16) >>> 0;
+const fbPtr = e.blood_alloc(FB_BYTES, 16) >>> 0;
 const dec = new TextDecoder("utf-8");
 
-let handle = e.game_new_seeded(2026n);
+const canvas = document.getElementById("board");
+canvas.width = FB_W;
+canvas.height = FB_H;
+const ctx = canvas.getContext("2d", { alpha: false });
+const imgData = ctx.createImageData(FB_W, FB_H);
+
+let handle = e.game_new();
 let mode = 0; // 0=Move, 1=Strike, 2=Shove, 3=Leap, 5=Grapple
+let hoverX = -1;
+let hoverY = -1;
 
 function getSnap() {
   const words = e.game_snapshot(handle, snapPtr, SNAP_WORDS);
@@ -336,14 +392,15 @@ function getSnap() {
       intentTx: v[b+9], intentTy: v[b+10],
     });
   }
-  const seed = (BigInt(v[15] >>> 0) << 32n) | BigInt(v[14] >>> 0);
+  const seedLo = BigInt(v[14] >>> 0);
+  const seedHi = BigInt(v[15] >>> 0);
+  const upgrades = [v[16], v[17], v[18]].filter((x) => x >= 0);
   return {
     px: v[0], py: v[1], hp: v[2], maxHp: v[3], ap: v[4],
     room: v[5], turn: v[6], kills: v[7], score: v[8], status: v[9],
     shield: v[10], counterShove: v[11] === 1, relics: v[12] >>> 0,
-    canUndo: v[13] === 1, seed,
-    upgrades: [v[16], v[17], v[18]].filter((x) => x >= 0),
-    totalRooms: v[19],
+    canUndo: v[13] === 1, seed: (seedHi << 32n) | seedLo,
+    upgrades, totalRooms: v[19],
     tiles: Array.from(v.slice(20, 84)),
     telegraph: Array.from(v.slice(84, 148)),
     enemies,
@@ -355,24 +412,27 @@ function getLog() {
   return dec.decode(new Uint8Array(e.memory.buffer, logPtr, len));
 }
 
+function syncUiState() {
+  e.game_set_ui_state(handle, mode, hoverX, hoverY);
+}
+
 function setMode(m) {
   mode = m;
   for (const id of [0, 1, 2, 3, 5]) {
     document.getElementById("m-" + id).classList.toggle("active", id === m);
   }
-  render();
+  syncUiState();
 }
 
 function doAction(kind, arg = 0) {
   e.game_action(handle, kind, arg);
-  render();
+  updateHud();
 }
 
 function dirFromClick(s, x, y) {
   const dx = x - s.px;
   const dy = y - s.py;
   if (mode === 5) {
-    // Grapple: any orthogonal tile within range (3 or 5 with Long Chain)
     const maxR = (s.relics & 8) ? 5 : 3;
     if (dx === 0 && dy < 0 && -dy <= maxR) return 0;
     if (dx === 0 && dy > 0 && dy <= maxR) return 1;
@@ -388,14 +448,49 @@ function dirFromClick(s, x, y) {
   return -1;
 }
 
-function render() {
+function canvasTileFromEvent(ev) {
+  const rect = canvas.getBoundingClientRect();
+  const tx = Math.floor(((ev.clientX - rect.left) / rect.width) * 8);
+  const ty = Math.floor(((ev.clientY - rect.top) / rect.height) * 8);
+  if (tx < 0 || tx >= 8 || ty < 0 || ty >= 8) return { tx: -1, ty: -1 };
+  return { tx, ty };
+}
+
+canvas.addEventListener("pointermove", (ev) => {
+  if (ev.pointerType === "touch") return;
+  const { tx, ty } = canvasTileFromEvent(ev);
+  if (tx !== hoverX || ty !== hoverY) {
+    hoverX = tx;
+    hoverY = ty;
+    syncUiState();
+  }
+});
+
+canvas.addEventListener("pointerleave", () => {
+  hoverX = -1;
+  hoverY = -1;
+  syncUiState();
+});
+
+canvas.addEventListener("click", (ev) => {
+  const { tx, ty } = canvasTileFromEvent(ev);
+  if (tx < 0) return;
+  const s = getSnap();
+  if (s.status !== 0) return;
+  const d = dirFromClick(s, tx, ty);
+  if (d !== -1) {
+    doAction(mode, d);
+  }
+});
+
+function updateHud() {
   const s = getSnap();
   document.getElementById("seed-input").value = s.seed.toString();
   document.getElementById("hud-room").textContent = `Room ${s.room}/${s.totalRooms} · ${ROOM_NAMES[s.room] || ""}`;
   document.getElementById("hud-hp").textContent = `HP ${s.hp}/${s.maxHp}`;
   const shEl = document.getElementById("hud-shield");
   if (s.shield > 0) {
-    shEl.style.display = "block";
+    shEl.style.display = "inline-block";
     shEl.textContent = `Shield +${s.shield}${s.counterShove ? " ↺" : ""}`;
   } else {
     shEl.style.display = "none";
@@ -405,11 +500,9 @@ function render() {
   document.getElementById("hud-score").textContent = `Score ${s.score}`;
   document.getElementById("btn-undo").disabled = !s.canUndo || s.status !== 0;
 
-  // Dynamic ability labels for owned relics
   document.getElementById("m-3").textContent = `4 · Leap (${(s.relics & 4) ? 1 : 2})`;
   document.getElementById("m-5").textContent = `5 · Grapple Pull (1 AP, Rng ${(s.relics & 8) ? 5 : 3})`;
 
-  // Relics bar
   const relEl = document.getElementById("relics");
   relEl.innerHTML = "";
   RELICS.forEach((r, idx) => {
@@ -434,7 +527,6 @@ function render() {
     banner.textContent = "";
   }
 
-  // Upgrade modal
   const modal = document.getElementById("upg-modal");
   const upgCards = document.getElementById("upg-cards");
   if (s.status === 3 && s.upgrades.length > 0) {
@@ -452,70 +544,16 @@ function render() {
     modal.classList.remove("open");
   }
 
-  // Board
-  const gridEl = document.getElementById("grid");
-  gridEl.innerHTML = "";
-  for (let y = 0; y < 8; y++) {
-    for (let x = 0; x < 8; x++) {
-      const idx = y * 8 + x;
-      const tile = s.tiles[idx];
-      const dmg = s.telegraph[idx];
-      const cell = document.createElement("div");
-      cell.className = "cell";
-      if (tile === 1) cell.classList.add("wall");
-      else if (tile === 2) cell.classList.add("pit");
-      else if (tile === 3) cell.classList.add("spikes");
-      else if (tile === 4) cell.classList.add("cracked");
-      else if (tile === 5) cell.classList.add("barrel");
-      if (dmg > 0) cell.classList.add("danger");
-      if (dmg >= 4) cell.classList.add("danger-heavy");
-
-      const clickDir = dirFromClick(s, x, y);
-      if (s.status === 0 && clickDir !== -1 && tile !== 1) {
-        cell.classList.add("targetable");
-      }
-
-      const enemy = s.enemies.find((en) => en.alive && en.x === x && en.y === y);
-      if (x === s.px && y === s.py) {
-        cell.innerHTML = `<span class="entity-player">@</span><span class="hp-tag">${s.hp}</span>`;
-      } else if (enemy) {
-        const intent = enemy.intentActive
-          ? `<span class="intent-tag">${enemy.kind === 3 ? "+" : DIR_ARROWS[enemy.intentDir]}</span>`
-          : "";
-        cell.innerHTML = `${intent}<span class="${KIND_CLS[enemy.kind]}">${KIND_CH[enemy.kind]}</span><span class="hp-tag">${enemy.hp}/${enemy.maxHp}</span>`;
-      } else if (tile === 1) {
-        cell.textContent = "#";
-      } else if (tile === 2) {
-        cell.textContent = "O";
-      } else if (tile === 3) {
-        cell.textContent = "^";
-      } else if (tile === 4) {
-        cell.textContent = "~";
-      } else if (tile === 5) {
-        cell.textContent = "*";
-      }
-      if (dmg > 0) {
-        cell.innerHTML += `<span class="danger-tag">!${dmg}</span>`;
-      }
-
-      cell.addEventListener("click", () => {
-        if (s.status === 0 && clickDir !== -1) doAction(mode, clickDir);
-      });
-      gridEl.appendChild(cell);
-    }
-  }
-
-  // Enemy list
   const enemiesEl = document.getElementById("enemies");
   const alive = s.enemies.filter((en) => en.alive);
   enemiesEl.innerHTML = alive.length
     ? alive.map((en) => {
         let intent = `<span style="color:#64748b">advancing</span>`;
         if (en.intentActive) {
-          if (en.kind === 3) intent = `<span style="color:#2dd4bf">CROSS-BLAST (${en.intentTx},${en.intentTy})</span>`;
+          if (en.kind === 3) intent = `<span style="color:#fbbf24">CROSS-BLAST (${en.intentTx},${en.intentTy})</span>`;
           else if (en.kind === 4) intent = `<span style="color:#fb7185">CHARGE-SLAM ${DIR_NAMES[en.intentDir]} ${DIR_ARROWS[en.intentDir]}</span>`;
-          else if (en.kind === 1) intent = `<span style="color:#c084fc">LINE BEAM ${DIR_NAMES[en.intentDir]} ${DIR_ARROWS[en.intentDir]} (3 tiles)</span>`;
-          else if (en.kind === 2) intent = `<span style="color:#f59e0b">CLEAVE ${DIR_NAMES[en.intentDir]} ${DIR_ARROWS[en.intentDir]} (3-wide)</span>`;
+          else if (en.kind === 1) intent = `<span style="color:#c084fc">LINE BEAM ${DIR_NAMES[en.intentDir]} ${DIR_ARROWS[en.intentDir]}</span>`;
+          else if (en.kind === 2) intent = `<span style="color:#f59e0b">CLEAVE ${DIR_NAMES[en.intentDir]} ${DIR_ARROWS[en.intentDir]}</span>`;
           else intent = `<span style="color:#f87171">MELEE ${DIR_NAMES[en.intentDir]} ${DIR_ARROWS[en.intentDir]}</span>`;
         }
         return `<div><b>#${en.id} ${KIND_NAMES[en.kind]}</b> (${en.x},${en.y}) · HP ${en.hp}/${en.maxHp} · ${intent}</div>`;
@@ -533,17 +571,20 @@ document.getElementById("btn-undo").addEventListener("click", () => doAction(7, 
 document.getElementById("btn-end").addEventListener("click", () => doAction(4, 0));
 document.getElementById("btn-reset").addEventListener("click", () => {
   e.game_reset(handle, 0n);
-  render();
+  syncUiState();
+  updateHud();
 });
 document.getElementById("btn-seed").addEventListener("click", () => {
   const val = BigInt(Math.max(1, parseInt(document.getElementById("seed-input").value || "2026", 10)));
   e.game_reset(handle, val);
-  render();
+  syncUiState();
+  updateHud();
 });
 document.getElementById("btn-rand-seed").addEventListener("click", () => {
   const val = BigInt(Math.floor(Math.random() * 999999) + 1);
   e.game_reset(handle, val);
-  render();
+  syncUiState();
+  updateHud();
 });
 
 window.addEventListener("keydown", (ev) => {
@@ -564,14 +605,44 @@ window.addEventListener("keydown", (ev) => {
   if (k === "b") return doAction(6, 0);
   if (k === "u") return doAction(7, 0);
   if (k === "e" || k === " ") { ev.preventDefault(); return doAction(4, 0); }
-  if (k === "r") { e.game_reset(handle, 0n); return render(); }
+  if (k === "r") { e.game_reset(handle, 0n); syncUiState(); return updateHud(); }
   if (k === "w" || k === "arrowup") return doAction(mode, 0);
   if (k === "s" || k === "arrowdown") return doAction(mode, 1);
   if (k === "d" || k === "arrowright") return doAction(mode, 2);
   if (k === "a" || k === "arrowleft") return doAction(mode, 3);
 });
 
-render();
+// 60fps Blood WASM Framebuffer Loop
+let lastTs = performance.now();
+let perfAccum = 0;
+let perfFrames = 0;
+const perfEl = document.getElementById("hud-perf");
+
+function frameLoop(now) {
+  const dt = Math.min(100, Math.max(1, Math.round(now - lastTs)));
+  lastTs = now;
+
+  const t0 = performance.now();
+  e.game_tick(handle, dt);
+  e.game_render(handle, fbPtr, FB_BYTES);
+  const wasmView = new Uint8ClampedArray(e.memory.buffer, fbPtr, FB_BYTES);
+  imgData.data.set(wasmView);
+  ctx.putImageData(imgData, 0, 0);
+  perfAccum += (performance.now() - t0);
+  perfFrames++;
+
+  if (perfFrames >= 30) {
+    const avg = perfAccum / perfFrames;
+    perfEl.textContent = `384×384 RGBA · ${avg.toFixed(2)} ms/frame`;
+    perfAccum = 0;
+    perfFrames = 0;
+  }
+  requestAnimationFrame(frameLoop);
+}
+
+syncUiState();
+updateHud();
+requestAnimationFrame(frameLoop);
 </script>
 </body>
 </html>

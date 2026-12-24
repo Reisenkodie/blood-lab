@@ -1,0 +1,97 @@
+namespace tactics
+
+/// Packed RGBA color helper (0xAABBGGRR or separate channels via helper).
+@derive(Copy, Eq)
+pub struct Rgba {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8
+}
+
+pub fn rgba(r: i32, g: i32, b: i32, a: i32) -> Rgba {
+    let cr = if r < 0 { 0 } else if r > 255 { 255 } else { r }
+    let cg = if g < 0 { 0 } else if g > 255 { 255 } else { g }
+    let cb = if b < 0 { 0 } else if b > 255 { 255 } else { b }
+    let ca = if a < 0 { 0 } else if a > 255 { 255 } else { a }
+    Rgba { r: cr.to_u8(), g: cg.to_u8(), b: cb.to_u8(), a: ca.to_u8() }
+}
+
+/// 16x16 pixel-art sprite strings (256 chars each, '.' = transparent).
+/// Palette codes:
+///   'k' = dark outline (#0d0f16)
+///   'w' = bright white highlight
+///   's' = silver / steel light
+///   'd' = steel dark / slate
+///   'g' = gold / brass
+///   'c' = cyan / magic glow
+///   'r' = crimson / red
+///   'm' = dark crimson / maroon
+///   'o' = orange / fire
+///   'y' = yellow / ember
+///   'p' = purple / violet
+///   'v' = deep violet
+///   'b' = bronze / brown / wood
+///   'n' = dark brown / leather
+///   'h' = olive / brute hide
+///   'e' = dark hide / shadow
+pub fn sprite_row_data(sprite_id: i32) -> str {
+    if sprite_id == 0 {
+        // Player: Plumed Knight / Tactician with crimson cape & silver blade
+        "......krrk...........krrrrk..........kssssk.........ksdccdsk........kssssssk.......kmgssssgmk.kw..kmmkddddkmk.ks..kmmkdggdkmkks...kmmkddddkmks....kmmksssskmgk.....kmkddddk.k......k.kddddk..........kdkkdk..........kdkkdk.........kddkkddk........kkkkkkkk...."
+    } else if sprite_id == 1 {
+        // Grunt: Horned Crimson Raider with iron battleaxe
+        "...kw......wk.....kwwk....kwwk.....kdkrrrrkdk.......krrrrrrk.......krryrryrrk......krrrrrrrrk.ks..kddkmmmmkddkws..kdkkmmmmkkdkws..k.knbbbbnk.kss....knbggbnk.kb.....kmmmmmmk.kb.....kmmkkmmk.kb.....krrkkrrk........krrkkrrk.......kddk..kddk......kkkk..kkkk..."
+    } else if sprite_id == 2 {
+        // Lancer: Tall Armored Spearman with gleaming lance
+        "......kppk...kw......kppppk..kws.....kddddk.kws.....kdpccpdks.......kddddddks......kppksskkpk......kpksssskpks....kppksssskppk....kpk.kppk.kpk....kk..kddk..kk.......kddddk..........kdkkdk..........kpkkpk..........kdkkdk.........kddkkddk........kkkkkkkk...."
+    } else if sprite_id == 3 {
+        // Brute: Hulking Horned Juggernaut with heavy spiked club
+        "..kw........wk...kwwk.kkkk.kwwk...kdkhhhhhhkdk....khhhrhhhrhhk...khhhhhhhhhhhhk..khhwkkkkkkwhhk.keeeeehhhheeeeekkehhhheeeehhhhekkehhhegggghehhk.keheekbbbbkehekskeek.kbbbbk.kkbs.kk..kheehk..kbs....khekkehk.kbb....khekkehk.kbk...keeekkeek..k....kkkkkkkkk...."
+    } else if sprite_id == 4 {
+        // Bomber: Hooded Pyromancer holding a lit glowing bomb
+        ".....kkkkkk.........kvvvvvvk.......kvvvvvvvvk.ky...kvkkyykvvkko....kvkkkkkvvkk....kvvvggggvvvkd...kvvvvppvvvvddk.kvvvvvppvvvddok.kvvvggggvvvdddk..kvvvvvvvvvkkk...kvvvvvvvvvk......kvvvppvvvk......kvvvppvvvk......kvvkvvvvvk......kddk..kddk......kkkk..kkkk..."
+    } else {
+        // Iron Warden (Boss): Crowned Dark-Iron Colossus with furnace core
+        ".kw..kggggk..wk.kwwkkggkkggkkwwk.kdkddddddddkdk..kdkdrrrrrrdkdk.kddkddddddddkddkkdgkddkookyddkgkkddkddkoyokddkdkkddkddkookyddkdk.kk.kddddddk.kks....kdgddgdk..ks...kddddddddk.ks...kdddkkdddk.ks...kdddkkdddk.kg...kdddkkdddk.k...kddddkkddddk....kkkkkkkkkkkk.."
+    }
+}
+
+pub fn palette_color(code: u8) -> Rgba {
+    match code {
+        107u8 => rgba(13, 15, 22, 255)      // 'k' outline
+        119u8 => rgba(244, 248, 255, 255)   // 'w' bright white
+        115u8 => rgba(186, 204, 226, 255)   // 's' silver steel
+        100u8 => rgba(84, 96, 120, 255)     // 'd' dark steel
+        103u8 => rgba(245, 194, 72, 255)    // 'g' gold
+        99u8  => rgba(72, 224, 255, 255)    // 'c' cyan glow
+        114u8 => rgba(232, 68, 76, 255)     // 'r' crimson
+        109u8 => rgba(142, 34, 48, 255)     // 'm' maroon
+        111u8 => rgba(252, 134, 44, 255)    // 'o' orange
+        121u8 => rgba(255, 230, 102, 255)   // 'y' yellow ember
+        112u8 => rgba(168, 108, 248, 255)   // 'p' purple
+        118u8 => rgba(78, 44, 128, 255)     // 'v' deep violet
+        98u8  => rgba(150, 96, 56, 255)     // 'b' wood/bronze
+        110u8 => rgba(88, 52, 32, 255)      // 'n' leather
+        104u8 => rgba(138, 152, 92, 255)    // 'h' brute hide
+        101u8 => rgba(74, 84, 52, 255)      // 'e' dark hide
+        _ => rgba(0, 0, 0, 0)
+    }
+}
+
+/// 3x5 bitmap font for digits 0-9 (15 bits, MSB top-left).
+pub fn digit_bitmap(d: i32) -> i32 {
+    match d {
+        0 => 31599 // 111 101 101 101 111
+        1 => 9362  // 010 010 010 010 010
+        2 => 29671 // 111 001 111 100 111
+        3 => 29647 // 111 001 111 001 111
+        4 => 23497 // 101 101 111 001 001
+        5 => 31183 // 111 100 111 001 111
+        6 => 31215 // 111 100 111 101 111
+        7 => 29257 // 111 001 001 001 001
+        8 => 31727 // 111 101 111 101 111
+        9 => 31695 // 111 101 111 001 111
+        _ => 0
+    }
+}

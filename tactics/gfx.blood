@@ -1,0 +1,1083 @@
+namespace tactics
+
+pub const FB_W: i32 = 384
+pub const FB_H: i32 = 384
+pub const TILE_PX: i32 = 48
+pub const FB_BYTES: i32 = 589824
+
+@derive(Copy, Eq)
+pub struct UnitAnim {
+    pub entity_id: i32
+    pub from_x: i32
+    pub from_y: i32
+    pub to_x: i32
+    pub to_y: i32
+    pub elapsed_ms: i32
+    pub duration_ms: i32
+    pub is_leap: bool
+    pub hit_flash_ms: i32
+}
+
+@derive(Copy, Eq)
+pub struct Particle {
+    pub x: i32
+    pub y: i32
+    pub vx: i32
+    pub vy: i32
+    pub life_ms: i32
+    pub max_life_ms: i32
+    pub color: Rgba
+    pub size: i32
+}
+
+@derive(Copy, Eq)
+pub struct Shockwave {
+    pub cx: i32
+    pub cy: i32
+    pub max_radius: i32
+    pub life_ms: i32
+    pub max_life_ms: i32
+    pub color: Rgba
+}
+
+@derive(Copy, Eq)
+pub struct BeamFx {
+    pub x0: i32
+    pub y0: i32
+    pub x1: i32
+    pub y1: i32
+    pub life_ms: i32
+    pub max_life_ms: i32
+    pub color: Rgba
+}
+
+pub struct GfxState {
+    pub time_ms: i32
+    pub ui_mode: i32
+    pub hover_x: i32
+    pub hover_y: i32
+    pub shake_ms: i32
+    pub shake_mag: i32
+    pub rng: u32
+    pub anims: Vec<UnitAnim>
+    pub particles: Vec<Particle>
+    pub shockwaves: Vec<Shockwave>
+    pub beams: Vec<BeamFx>
+}
+
+pub fn new_gfx_state() -> GfxState {
+    GfxState {
+        time_ms: 0
+        ui_mode: 0
+        hover_x: -1
+        hover_y: -1
+        shake_ms: 0
+        shake_mag: 0
+        rng: 0x13579bdfu32
+        anims: []
+        particles: []
+        shockwaves: []
+        beams: []
+    }
+}
+
+priv fn gfx_rand(mut gfx: GfxState) -> u32 {
+    let x = gfx.rng
+    let x1 = x ^ (x << 13u32)
+    let x2 = x1 ^ (x1 >> 17u32)
+    let x3 = x2 ^ (x2 << 5u32)
+    gfx.rng = if x3 == 0u32 { 0x9e3779b9u32 } else { x3 }
+    gfx.rng
+}
+
+priv fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn abs_gfx(v: i32) -> i32 {
+    if v < 0 { 0 - v } else { v }
+}
+
+/// Deterministic spatial hash in 0..255.
+@overflow(wrap)
+priv fn hash2(x: i32, y: i32) -> i32 {
+    let h = ((x * 374761393) ^ (y * 668265263))
+    let h2 = (h ^ (h >> 13)) * 1274126177
+    ((h2 ^ (h2 >> 16)) & 255)
+}
+
+/// Smooth periodic wave in 0..255 for given time & period in ms.
+priv fn wave256(t_ms: i32, period_ms: i32) -> i32 {
+    if period_ms <= 0 {
+        return 128
+    }
+    let m = t_ms % period_ms
+    let p = if m < 0 { m + period_ms } else { m }
+    let half = period_ms / 2
+    let tri = if p < half {
+        (p * 255) / (if half > 0 { half } else { 1 })
+    } else {
+        ((period_ms - p) * 255) / (if half > 0 { half } else { 1 })
+    }
+    let t = clamp_i32(tri, 0, 255)
+    let sq = (t * t) / 255
+    let cu = (sq * t) / 255
+    clamp_i32(3 * sq - 2 * cu, 0, 255)
+}
+
+pub fn trigger_shake(mut gfx: GfxState, mag: i32, ms: i32) {
+    if mag > gfx.shake_mag {
+        gfx.shake_mag = mag
+    }
+    if ms > gfx.shake_ms {
+        gfx.shake_ms = ms
+    }
+}
+
+pub fn add_unit_anim(mut gfx: GfxState, id: i32, fx: i32, fy: i32, tx: i32, ty: i32, dur_ms: i32, is_leap: bool, hit_flash: i32) {
+    let n = gfx.anims.len()
+    for i in 0u64..n {
+        if gfx.anims[i].entity_id == id {
+            gfx.anims[i] = UnitAnim {
+                entity_id: id
+                from_x: fx * TILE_PX * 16
+                from_y: fy * TILE_PX * 16
+                to_x: tx * TILE_PX * 16
+                to_y: ty * TILE_PX * 16
+                elapsed_ms: 0
+                duration_ms: dur_ms
+                is_leap: is_leap
+                hit_flash_ms: hit_flash
+            }
+            return
+        }
+    }
+    gfx.anims.push(UnitAnim {
+        entity_id: id
+        from_x: fx * TILE_PX * 16
+        from_y: fy * TILE_PX * 16
+        to_x: tx * TILE_PX * 16
+        to_y: ty * TILE_PX * 16
+        elapsed_ms: 0
+        duration_ms: dur_ms
+        is_leap: is_leap
+        hit_flash_ms: hit_flash
+    })
+}
+
+pub fn spawn_burst(mut gfx: GfxState, cx: i32, cy: i32, count: i32, speed: i32, life_ms: i32, c1: Rgba, c2: Rgba, size: i32) {
+    for i in 0i32..count {
+        if gfx.particles.len() >= 180u64 {
+            return
+        }
+        let r1 = (gfx_rand(mut gfx) & 255u32).to_i32()
+        let r2 = (gfx_rand(mut gfx) & 255u32).to_i32()
+        let vx = ((r1 - 128) * speed) / 64
+        let vy = ((r2 - 128) * speed) / 64
+        let col = if (i & 1) == 0 { c1 } else { c2 }
+        let l = life_ms + ((r1 & 63) * 3)
+        gfx.particles.push(Particle {
+            x: cx * 16
+            y: cy * 16
+            vx: vx
+            vy: vy
+            life_ms: l
+            max_life_ms: l
+            color: col
+            size: size
+        })
+    }
+}
+
+pub fn spawn_shockwave(mut gfx: GfxState, cx: i32, cy: i32, max_r: i32, ms: i32, col: Rgba) {
+    if gfx.shockwaves.len() < 16u64 {
+        gfx.shockwaves.push(Shockwave {
+            cx: cx
+            cy: cy
+            max_radius: max_r
+            life_ms: ms
+            max_life_ms: ms
+            color: col
+        })
+    }
+}
+
+pub fn spawn_beam(mut gfx: GfxState, x0: i32, y0: i32, x1: i32, y1: i32, ms: i32, col: Rgba) {
+    if gfx.beams.len() < 16u64 {
+        gfx.beams.push(BeamFx {
+            x0: x0
+            y0: y0
+            x1: x1
+            y1: y1
+            life_ms: ms
+            max_life_ms: ms
+            color: col
+        })
+    }
+}
+
+pub struct PreActionSnap {
+    pub room: i32
+    pub px: i32
+    pub py: i32
+    pub php: i32
+    pub shield: i32
+    pub barrels: Vec<i32>
+    pub enemies: Vec<Enemy>
+}
+
+pub fn capture_pre_action(g: Game) -> PreActionSnap {
+    let barrels: Vec<i32> = []
+    for y in 0i32..GRID_H {
+        for x in 0i32..GRID_W {
+            if tile_at(g, x, y) == Tile.Barrel {
+                barrels.push(y * GRID_W + x)
+            }
+        }
+    }
+    let enemies: Vec<Enemy> = []
+    let n = g.enemies.len()
+    for i in 0u64..n {
+        enemies.push(g.enemies[i])
+    }
+    PreActionSnap {
+        room: g.room
+        px: g.player_x
+        py: g.player_y
+        php: g.player_hp
+        shield: g.shield
+        barrels: barrels
+        enemies: enemies
+    }
+}
+
+pub fn emit_action_fx(mut gfx: GfxState, pre: PreActionSnap, g: Game, kind: i32) {
+    if pre.room != g.room {
+        gfx.anims = []
+        gfx.particles = []
+        gfx.shockwaves = []
+        gfx.beams = []
+        let pcx = g.player_x * TILE_PX + TILE_PX / 2
+        let pcy = g.player_y * TILE_PX + TILE_PX / 2
+        spawn_shockwave(mut gfx, pcx, pcy, 44, 320, rgba(72, 224, 255, 220))
+        return
+    }
+    let p_dmg = pre.php - g.player_hp
+    let p_flash: i32 = if p_dmg > 0 { 180 } else { 0 }
+    if pre.px != g.player_x || pre.py != g.player_y || p_flash > 0 {
+        let is_leap = kind == 3
+        let dur: i32 = if is_leap { 260 } else { 170 }
+        add_unit_anim(mut gfx, -1, pre.px, pre.py, g.player_x, g.player_y, dur, is_leap, p_flash)
+        if is_leap {
+            let lcx = g.player_x * TILE_PX + TILE_PX / 2
+            let lcy = g.player_y * TILE_PX + TILE_PX / 2
+            spawn_burst(mut gfx, lcx, lcy + 10, 10, 22, 240, rgba(160, 190, 220, 200), rgba(90, 110, 140, 180), 2)
+        }
+    }
+    if p_dmg > 0 {
+        let pcx = g.player_x * TILE_PX + TILE_PX / 2
+        let pcy = g.player_y * TILE_PX + TILE_PX / 2
+        spawn_burst(mut gfx, pcx, pcy, 14, 32, 300, rgba(255, 80, 80, 255), rgba(255, 190, 90, 240), 3)
+        trigger_shake(mut gfx, 5, 220)
+    }
+    if g.shield > pre.shield {
+        let pcx = g.player_x * TILE_PX + TILE_PX / 2
+        let pcy = g.player_y * TILE_PX + TILE_PX / 2
+        spawn_shockwave(mut gfx, pcx, pcy, 34, 280, rgba(72, 224, 255, 230))
+        spawn_burst(mut gfx, pcx, pcy, 10, 24, 260, rgba(120, 240, 255, 255), rgba(250, 210, 90, 240), 2)
+    }
+
+    let bn = pre.barrels.len()
+    for i in 0u64..bn {
+        let idx = pre.barrels[i]
+        let bx = idx % GRID_W
+        let by = idx / GRID_W
+        if tile_at(g, bx, by) != Tile.Barrel {
+            let cx = bx * TILE_PX + TILE_PX / 2
+            let cy = by * TILE_PX + TILE_PX / 2
+            spawn_shockwave(mut gfx, cx, cy, 78, 380, rgba(255, 140, 48, 255))
+            spawn_shockwave(mut gfx, cx, cy, 52, 260, rgba(255, 236, 120, 240))
+            spawn_burst(mut gfx, cx, cy, 28, 52, 420, rgba(255, 120, 36, 255), rgba(255, 228, 96, 255), 3)
+            trigger_shake(mut gfx, 8, 320)
+        }
+    }
+
+    let en = g.enemies.len()
+    for i in 0u64..en {
+        let cur = g.enemies[i]
+        let pn = pre.enemies.len()
+        for j in 0u64..pn {
+            let prev = pre.enemies[j]
+            if prev.id == cur.id {
+                let took_dmg = prev.alive && (cur.hp < prev.hp || !cur.alive)
+                let moved = prev.alive && (prev.x != cur.x || prev.y != cur.y)
+                if moved || took_dmg {
+                    let flash: i32 = if took_dmg { 170 } else { 0 }
+                    add_unit_anim(mut gfx, cur.id, prev.x, prev.y, cur.x, cur.y, 180, false, flash)
+                }
+                if took_dmg {
+                    let cx = cur.x * TILE_PX + TILE_PX / 2
+                    let cy = cur.y * TILE_PX + TILE_PX / 2
+                    if !cur.alive && tile_at(g, cur.x, cur.y) == Tile.Pit {
+                        spawn_shockwave(mut gfx, cx, cy, 32, 300, rgba(168, 85, 247, 240))
+                        spawn_burst(mut gfx, cx, cy, 18, 30, 340, rgba(192, 132, 252, 255), rgba(90, 40, 160, 240), 3)
+                    } else {
+                        let cnt: i32 = if !cur.alive { 20 } else { 10 }
+                        spawn_burst(mut gfx, cx, cy, cnt, 34, 300, rgba(255, 92, 92, 255), rgba(255, 210, 110, 240), 3)
+                    }
+                    if kind == 1 || kind == 2 {
+                        let pcx = g.player_x * TILE_PX + TILE_PX / 2
+                        let pcy = g.player_y * TILE_PX + TILE_PX / 2
+                        let bcol = if kind == 1 { rgba(255, 244, 210, 245) } else { rgba(255, 186, 66, 245) }
+                        spawn_beam(mut gfx, pcx, pcy, cx, cy, 170, bcol)
+                    }
+                    trigger_shake(mut gfx, if !cur.alive { 5 } else { 3 }, 160)
+                }
+                if kind == 5 && moved {
+                    let pcx = g.player_x * TILE_PX + TILE_PX / 2
+                    let pcy = g.player_y * TILE_PX + TILE_PX / 2
+                    let ocx = prev.x * TILE_PX + TILE_PX / 2
+                    let ocy = prev.y * TILE_PX + TILE_PX / 2
+                    spawn_beam(mut gfx, pcx, pcy, ocx, ocy, 240, rgba(192, 132, 252, 245))
+                }
+                break
+            }
+        }
+    }
+}
+
+pub fn tick_gfx(mut gfx: GfxState, dt_ms: i32) {
+    let dt = clamp_i32(dt_ms, 0, 100)
+    gfx.time_ms += dt
+    if gfx.shake_ms > 0 {
+        gfx.shake_ms = if gfx.shake_ms > dt { gfx.shake_ms - dt } else { 0 }
+        if gfx.shake_ms == 0 {
+            gfx.shake_mag = 0
+        }
+    }
+
+    let next_anims: Vec<UnitAnim> = []
+    let an = gfx.anims.len()
+    for i in 0u64..an {
+        let a = gfx.anims[i]
+        a.elapsed_ms += dt
+        if a.hit_flash_ms > 0 {
+            a.hit_flash_ms = if a.hit_flash_ms > dt { a.hit_flash_ms - dt } else { 0 }
+        }
+        if a.elapsed_ms < a.duration_ms || a.hit_flash_ms > 0 {
+            next_anims.push(a)
+        }
+    }
+    gfx.anims = next_anims
+
+    let next_parts: Vec<Particle> = []
+    let pn = gfx.particles.len()
+    for i in 0u64..pn {
+        let p = gfx.particles[i]
+        p.life_ms -= dt
+        if p.life_ms > 0 {
+            p.x += (p.vx * dt) / 16
+            p.y += (p.vy * dt) / 16
+            p.vy += dt / 6
+            next_parts.push(p)
+        }
+    }
+    gfx.particles = next_parts
+
+    let next_sw: Vec<Shockwave> = []
+    let sn = gfx.shockwaves.len()
+    for i in 0u64..sn {
+        let s = gfx.shockwaves[i]
+        s.life_ms -= dt
+        if s.life_ms > 0 {
+            next_sw.push(s)
+        }
+    }
+    gfx.shockwaves = next_sw
+
+    let next_b: Vec<BeamFx> = []
+    let bn = gfx.beams.len()
+    for i in 0u64..bn {
+        let b = gfx.beams[i]
+        b.life_ms -= dt
+        if b.life_ms > 0 {
+            next_b.push(b)
+        }
+    }
+    gfx.beams = next_b
+}
+
+priv fn set_px(mut out: [u8], x: i32, y: i32, r: i32, g: i32, b: i32) {
+    if x < 0 || x >= FB_W || y < 0 || y >= FB_H {
+        return
+    }
+    let idx = ((y * FB_W + x) * 4).to_u64()
+    out[idx] = clamp_i32(r, 0, 255).to_u8()
+    out[idx + 1u64] = clamp_i32(g, 0, 255).to_u8()
+    out[idx + 2u64] = clamp_i32(b, 0, 255).to_u8()
+    out[idx + 3u64] = 255u8
+}
+
+priv fn blend_px(mut out: [u8], x: i32, y: i32, r: i32, g: i32, b: i32, alpha: i32) {
+    if x < 0 || x >= FB_W || y < 0 || y >= FB_H || alpha <= 0 {
+        return
+    }
+    let idx = ((y * FB_W + x) * 4).to_u64()
+    if alpha >= 255 {
+        out[idx] = clamp_i32(r, 0, 255).to_u8()
+        out[idx + 1u64] = clamp_i32(g, 0, 255).to_u8()
+        out[idx + 2u64] = clamp_i32(b, 0, 255).to_u8()
+        out[idx + 3u64] = 255u8
+        return
+    }
+    let inv = 255 - alpha
+    let dr = out[idx].to_i32()
+    let dg = out[idx + 1u64].to_i32()
+    let db = out[idx + 2u64].to_i32()
+    out[idx] = ((dr * inv + r * alpha) / 255).to_u8()
+    out[idx + 1u64] = ((dg * inv + g * alpha) / 255).to_u8()
+    out[idx + 2u64] = ((db * inv + b * alpha) / 255).to_u8()
+    out[idx + 3u64] = 255u8
+}
+
+priv fn fill_rect_blend(mut out: [u8], x0: i32, y0: i32, w: i32, h: i32, col: Rgba) {
+    let sx = clamp_i32(x0, 0, FB_W)
+    let sy = clamp_i32(y0, 0, FB_H)
+    let ex = clamp_i32(x0 + w, 0, FB_W)
+    let ey = clamp_i32(y0 + h, 0, FB_H)
+    let r = col.r.to_i32()
+    let g = col.g.to_i32()
+    let b = col.b.to_i32()
+    let a = col.a.to_i32()
+    for y in sy..ey {
+        for x in sx..ex {
+            blend_px(mut out, x, y, r, g, b, a)
+        }
+    }
+}
+
+priv fn draw_rect_border(mut out: [u8], x0: i32, y0: i32, w: i32, h: i32, thick: i32, col: Rgba) {
+    fill_rect_blend(mut out, x0, y0, w, thick, col)
+    fill_rect_blend(mut out, x0, y0 + h - thick, w, thick, col)
+    fill_rect_blend(mut out, x0, y0 + thick, thick, h - thick * 2, col)
+    fill_rect_blend(mut out, x0 + w - thick, y0 + thick, thick, h - thick * 2, col)
+}
+
+priv fn draw_circle_ring(mut out: [u8], cx: i32, cy: i32, radius: i32, thick: i32, col: Rgba) {
+    if radius <= 0 {
+        return
+    }
+    let r_out = radius + thick
+    let r_in = if radius > thick { radius - thick } else { 0 }
+    let r_out2 = r_out * r_out
+    let r_in2 = r_in * r_in
+    let y0 = clamp_i32(cy - r_out, 0, FB_H - 1)
+    let y1 = clamp_i32(cy + r_out, 0, FB_H - 1)
+    let x0 = clamp_i32(cx - r_out, 0, FB_W - 1)
+    let x1 = clamp_i32(cx + r_out, 0, FB_W - 1)
+    let cr = col.r.to_i32()
+    let cg = col.g.to_i32()
+    let cb = col.b.to_i32()
+    let ca = col.a.to_i32()
+    for y in y0..(y1 + 1) {
+        let dy = y - cy
+        let dy2 = dy * dy
+        for x in x0..(x1 + 1) {
+            let dx = x - cx
+            let d2 = dx * dx + dy2
+            if d2 <= r_out2 && d2 >= r_in2 {
+                blend_px(mut out, x, y, cr, cg, cb, ca)
+            }
+        }
+    }
+}
+
+priv fn draw_ellipse_shadow(mut out: [u8], cx: i32, cy: i32, rx: i32, ry: i32, alpha: i32) {
+    let rx2 = rx * rx
+    let ry2 = ry * ry
+    let lim = rx2 * ry2
+    for dy in (0 - ry)..(ry + 1) {
+        let y = cy + dy
+        for dx in (0 - rx)..(rx + 1) {
+            if dx * dx * ry2 + dy * dy * rx2 <= lim {
+                blend_px(mut out, cx + dx, y, 4, 5, 10, alpha)
+            }
+        }
+    }
+}
+
+priv fn draw_line(mut out: [u8], x0: i32, y0: i32, x1: i32, y1: i32, col: Rgba, thick: i32) {
+    let dx = abs_gfx(x1 - x0)
+    let dy = abs_gfx(y1 - y0)
+    let steps = if dx > dy { dx } else { dy }
+    if steps == 0 {
+        fill_rect_blend(mut out, x0, y0, thick, thick, col)
+        return
+    }
+    for s in 0i32..(steps + 1) {
+        let px = x0 + ((x1 - x0) * s) / steps
+        let py = y0 + ((y1 - y0) * s) / steps
+        fill_rect_blend(mut out, px - thick / 2, py - thick / 2, thick, thick, col)
+    }
+}
+
+priv fn draw_digit(mut out: [u8], x0: i32, y0: i32, d: i32, scale: i32, col: Rgba) {
+    let bits = digit_bitmap(d)
+    for row in 0i32..5 {
+        for col_i in 0i32..3 {
+            let bit_idx = 14 - (row * 3 + col_i)
+            if ((bits >> bit_idx) & 1) != 0 {
+                fill_rect_blend(mut out, x0 + col_i * scale, y0 + row * scale, scale, scale, col)
+            }
+        }
+    }
+}
+
+priv fn render_floor_tile(mut out: [u8], ox: i32, oy: i32, tx: i32, ty: i32, wall_above: bool, pulse: i32) {
+    let checker = ((tx + ty) & 1) * 5
+    let dcx = abs_gfx(tx * 2 - 7)
+    let dcy = abs_gfx(ty * 2 - 7)
+    let dist = dcx + dcy
+    let warm = clamp_i32(18 - dist * 2 + (pulse / 64), 0, 22)
+
+    for ly in 0i32..TILE_PX {
+        let py = oy + ly
+        let sub_y = ly % 24
+        for lx in 0i32..TILE_PX {
+            let px = ox + lx
+            let sub_x = lx % 24
+            let n = (hash2(tx * 48 + lx, ty * 48 + ly) & 7) - 3
+            let r = 29 + checker + warm + n
+            let g = 33 + checker + (warm * 2) / 3 + n
+            let b = 45 + checker + n
+
+            if lx == 0 || ly == 0 || sub_x == 0 || sub_y == 0 {
+                r -= 12
+                g -= 13
+                b -= 16
+            } else if sub_x == 1 || sub_y == 1 {
+                r += 7
+                g += 8
+                b += 10
+            } else if sub_x == 23 || sub_y == 23 {
+                r -= 7
+                g -= 7
+                b -= 9
+            }
+
+            if wall_above && ly < 10 {
+                let sh = (10 - ly) * 2
+                r -= sh
+                g -= sh
+                b -= sh
+            }
+            set_px(mut out, px, py, r, g, b)
+        }
+    }
+}
+
+priv fn render_wall_tile(mut out: [u8], ox: i32, oy: i32, tx: i32, ty: i32) {
+    for ly in 0i32..TILE_PX {
+        let py = oy + ly
+        for lx in 0i32..TILE_PX {
+            let px = ox + lx
+            let n = (hash2(tx * 53 + lx, ty * 53 + ly) & 7) - 3
+            if ly < 34 {
+                let r = 58 + n
+                let g = 65 + n
+                let b = 86 + n
+                if ly < 3 || lx < 2 {
+                    r += 18
+                    g += 20
+                    b += 24
+                } else if ly == 33 || lx >= 46 {
+                    r -= 16
+                    g -= 18
+                    b -= 22
+                } else if (lx == 24 && ly > 3) || (ly == 17 && lx > 2) {
+                    r -= 14
+                    g -= 15
+                    b -= 18
+                }
+                set_px(mut out, px, py, r, g, b)
+            } else {
+                let fy = ly - 34
+                let r = 34 + n - (fy / 3)
+                let g = 38 + n - (fy / 3)
+                let b = 52 + n - (fy / 3)
+                let brick_row = fy / 7
+                let bx_off = if (brick_row & 1) == 0 { 0 } else { 12 }
+                let bx = (lx + bx_off) % 24
+                if fy == 0 || fy == 7 || bx == 0 {
+                    r -= 14
+                    g -= 15
+                    b -= 18
+                } else if fy == 1 || fy == 8 {
+                    r += 8
+                    g += 8
+                    b += 10
+                }
+                set_px(mut out, px, py, r, g, b)
+            }
+        }
+    }
+}
+
+priv fn render_pit_tile(mut out: [u8], ox: i32, oy: i32, tx: i32, ty: i32, pulse: i32) {
+    let glow = pulse / 14
+    for ly in 0i32..TILE_PX {
+        let py = oy + ly
+        let dy = abs_gfx(ly - 24)
+        for lx in 0i32..TILE_PX {
+            let px = ox + lx
+            let dx = abs_gfx(lx - 24)
+            let edge = if dx > dy { dx } else { dy }
+            let n = (hash2(tx * 48 + lx, ty * 48 + ly) & 7)
+            if edge >= 21 {
+                set_px(mut out, px, py, 36 + n, 32 + n, 54 + n)
+            } else if edge >= 17 && ly < 16 {
+                set_px(mut out, px, py, 24 + n / 2, 18 + n / 2, 40 + n)
+            } else {
+                let core = clamp_i32(18 - (dx + dy) / 2, 0, 18)
+                let r = 8 + (core * (10 + glow)) / 24
+                let g = 5 + (core * 4) / 24
+                let b = 18 + (core * (26 + glow)) / 20
+                set_px(mut out, px, py, r, g, b)
+            }
+        }
+    }
+}
+
+priv fn render_spikes_tile(mut out: [u8], ox: i32, oy: i32, tx: i32, ty: i32, wall_above: bool, pulse: i32) {
+    render_floor_tile(mut out, ox, oy, tx, ty, wall_above, pulse)
+    fill_rect_blend(mut out, ox + 5, oy + 5, 38, 38, rgba(16, 15, 22, 190))
+    draw_rect_border(mut out, ox + 5, oy + 5, 38, 38, 2, rgba(72, 68, 84, 230))
+    for sy in 0i32..2 {
+        for sx in 0i32..2 {
+            let cx = ox + 15 + sx * 18
+            let by = oy + 20 + sy * 18
+            fill_rect_blend(mut out, cx - 4, by - 2, 9, 4, rgba(8, 8, 12, 230))
+            for h in 0i32..12 {
+                let half_w = (12 - h) / 3
+                let y = by - h
+                for dx in (0 - half_w)..(half_w + 1) {
+                    if dx < 0 {
+                        set_px(mut out, cx + dx, y, 210, 222, 238)
+                    } else if dx == 0 && h >= 9 {
+                        set_px(mut out, cx + dx, y, 255, 110, 96)
+                    } else {
+                        set_px(mut out, cx + dx, y, 112, 120, 138)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn render_cracked_tile(mut out: [u8], ox: i32, oy: i32, tx: i32, ty: i32, wall_above: bool, pulse: i32) {
+    render_floor_tile(mut out, ox, oy, tx, ty, wall_above, pulse)
+    fill_rect_blend(mut out, ox + 2, oy + 2, 44, 44, rgba(14, 12, 24, 65))
+    let glow_a = 150 + (pulse / 3)
+    let crack_glow = rgba(180, 110, 255, clamp_i32(glow_a, 120, 240))
+    let crack_core = rgba(28, 12, 44, 240)
+    draw_line(mut out, ox + 8, oy + 9, ox + 22, oy + 21, crack_glow, 3)
+    draw_line(mut out, ox + 22, oy + 21, ox + 39, oy + 14, crack_glow, 3)
+    draw_line(mut out, ox + 22, oy + 21, ox + 17, oy + 38, crack_glow, 3)
+    draw_line(mut out, ox + 22, oy + 21, ox + 36, oy + 36, crack_glow, 2)
+    draw_line(mut out, ox + 8, oy + 9, ox + 22, oy + 21, crack_core, 1)
+    draw_line(mut out, ox + 22, oy + 21, ox + 39, oy + 14, crack_core, 1)
+    draw_line(mut out, ox + 22, oy + 21, ox + 17, oy + 38, crack_core, 1)
+}
+
+priv fn render_barrel_tile(mut out: [u8], ox: i32, oy: i32, tx: i32, ty: i32, wall_above: bool, pulse: i32, time_ms: i32) {
+    render_floor_tile(mut out, ox, oy, tx, ty, wall_above, pulse)
+    let cx = ox + 24
+    let cy = oy + 26
+    draw_ellipse_shadow(mut out, cx, oy + 38, 14, 6, 130)
+
+    for dy in -13i32..14 {
+        let half_w = 12 - (dy * dy) / 60
+        let py = cy + dy
+        for dx in (0 - half_w)..(half_w + 1) {
+            let px = cx + dx
+            let shade = 14 - abs_gfx(dx + 3) * 2
+            let is_band = dy == -7 || dy == -6 || dy == 6 || dy == 7
+            let is_danger = dy >= -2 && dy <= 2
+            if dx == (0 - half_w) || dx == half_w || dy == -13 || dy == 13 {
+                set_px(mut out, px, py, 16, 12, 16)
+            } else if is_band {
+                set_px(mut out, px, py, 64 + shade, 68 + shade, 82 + shade)
+            } else if is_danger {
+                set_px(mut out, px, py, 198 + shade * 2, 42 + shade, 54 + shade)
+            } else {
+                let stave = if ((dx + 16) % 5) == 0 { -18 } else { 0 }
+                set_px(mut out, px, py, 128 + shade * 2 + stave, 76 + shade + stave, 46 + shade + stave)
+            }
+        }
+    }
+    let flick = wave256(time_ms + tx * 97 + ty * 131, 320)
+    draw_line(mut out, cx, cy - 13, cx + 4, cy - 19, rgba(160, 140, 120, 255), 2)
+    let spark_r = 3 + (flick / 90)
+    fill_rect_blend(mut out, cx + 4 - spark_r, cy - 20 - spark_r, spark_r * 2, spark_r * 2, rgba(255, 110, 30, 140))
+    fill_rect_blend(mut out, cx + 2, cy - 22, 4, 4, rgba(255, 236, 110, 255))
+}
+
+priv fn draw_sprite_2x(mut out: [u8], sprite_id: i32, x0: i32, y0: i32, hit_flash: bool) {
+    let data = sprite_row_data(sprite_id)
+    for sy in 0i32..16 {
+        let row_base = sy * 16
+        for sx in 0i32..16 {
+            let code = data.byte((row_base + sx).to_u64())
+            if code != 46u8 {
+                let col = palette_color(code)
+                if hit_flash {
+                    col = rgba(
+                        (col.r.to_i32() + 255) / 2,
+                        (col.g.to_i32() + 255) / 2,
+                        (col.b.to_i32() + 255) / 2,
+                        255
+                    )
+                }
+                let px = x0 + sx * 2
+                let py = y0 + sy * 2
+                let r = col.r.to_i32()
+                let g = col.g.to_i32()
+                let b = col.b.to_i32()
+                set_px(mut out, px, py, r, g, b)
+                set_px(mut out, px + 1, py, r, g, b)
+                set_px(mut out, px, py + 1, r, g, b)
+                set_px(mut out, px + 1, py + 1, r, g, b)
+            }
+        }
+    }
+}
+
+priv fn draw_hp_bar(mut out: [u8], x0: i32, y0: i32, w: i32, hp: i32, max_hp: i32, is_player: bool, shield: i32) {
+    if max_hp <= 0 {
+        return
+    }
+    fill_rect_blend(mut out, x0 - 1, y0 - 1, w + 2, 6, rgba(8, 10, 16, 230))
+    fill_rect_blend(mut out, x0, y0, w, 4, rgba(44, 24, 30, 230))
+    let fill_w = clamp_i32((w * hp) / max_hp, 0, w)
+    let bar_col = if is_player {
+        if hp <= 2 { rgba(245, 158, 11, 255) } else { rgba(52, 211, 153, 255) }
+    } else {
+        rgba(239, 68, 68, 255)
+    }
+    if fill_w > 0 {
+        fill_rect_blend(mut out, x0, y0, fill_w, 4, bar_col)
+    }
+    if is_player && shield > 0 {
+        let pips = clamp_i32(shield, 0, 6)
+        for i in 0i32..pips {
+            fill_rect_blend(mut out, x0 + i * 6, y0 - 5, 4, 3, rgba(72, 224, 255, 255))
+        }
+    }
+}
+
+priv fn draw_corner_brackets(mut out: [u8], ox: i32, oy: i32, col: Rgba) {
+    let len = 10
+    let t = 2
+    fill_rect_blend(mut out, ox + 2, oy + 2, len, t, col)
+    fill_rect_blend(mut out, ox + 2, oy + 2, t, len, col)
+    fill_rect_blend(mut out, ox + TILE_PX - 2 - len, oy + 2, len, t, col)
+    fill_rect_blend(mut out, ox + TILE_PX - 2 - t, oy + 2, t, len, col)
+    fill_rect_blend(mut out, ox + 2, oy + TILE_PX - 2 - t, len, t, col)
+    fill_rect_blend(mut out, ox + 2, oy + TILE_PX - 2 - len, t, len, col)
+    fill_rect_blend(mut out, ox + TILE_PX - 2 - len, oy + TILE_PX - 2 - t, len, t, col)
+    fill_rect_blend(mut out, ox + TILE_PX - 2 - t, oy + TILE_PX - 2 - len, t, len, col)
+}
+
+priv fn is_valid_mode_target(g: Game, mode: i32, tx: i32, ty: i32) -> bool {
+    if g.status != GameStatus.Playing || !in_bounds(tx, ty) {
+        return false
+    }
+    let dx = tx - g.player_x
+    let dy = ty - g.player_y
+    if mode == 0 {
+        if g.ap < 1 || abs_gfx(dx) + abs_gfx(dy) != 1 {
+            return false
+        }
+        let t = tile_at(g, tx, ty)
+        t != Tile.Wall && t != Tile.Pit && t != Tile.Barrel && enemy_index_at(g, tx, ty) is .None
+    } else if mode == 1 || mode == 2 {
+        if g.ap < 1 || abs_gfx(dx) + abs_gfx(dy) != 1 {
+            return false
+        }
+        enemy_index_at(g, tx, ty) is .Some(_) || tile_at(g, tx, ty) == Tile.Barrel
+    } else if mode == 3 {
+        let cost = if has_relic(g, .SpringCoil) { 1 } else { 2 }
+        if g.ap < cost {
+            return false
+        }
+        let is_two = (abs_gfx(dx) == 2 && dy == 0) || (abs_gfx(dy) == 2 && dx == 0)
+        if !is_two {
+            return false
+        }
+        let t = tile_at(g, tx, ty)
+        t != Tile.Wall && t != Tile.Pit && t != Tile.Barrel && enemy_index_at(g, tx, ty) is .None
+    } else if mode == 5 {
+        if g.ap < 1 {
+            return false
+        }
+        let rng = grapple_range(g)
+        if !((dx == 0 && abs_gfx(dy) >= 2 && abs_gfx(dy) <= rng) || (dy == 0 && abs_gfx(dx) >= 2 && abs_gfx(dx) <= rng)) {
+            return false
+        }
+        enemy_index_at(g, tx, ty) is .Some(_)
+    } else {
+        false
+    }
+}
+
+priv fn mode_highlight_color(mode: i32) -> Rgba {
+    match mode {
+        0 => rgba(56, 189, 248, 220)
+        1 => rgba(248, 113, 113, 230)
+        2 => rgba(251, 191, 36, 230)
+        3 => rgba(52, 211, 153, 230)
+        5 => rgba(192, 132, 252, 230)
+        _ => rgba(255, 255, 255, 180)
+    }
+}
+
+priv fn lookup_unit_pos(gfx: GfxState, id: i32, tile_x: i32, tile_y: i32) -> (i32, i32, i32, bool) {
+    let base_x = tile_x * TILE_PX
+    let base_y = tile_y * TILE_PX
+    let n = gfx.anims.len()
+    for i in 0u64..n {
+        let a = gfx.anims[i]
+        if a.entity_id == id {
+            let flash = a.hit_flash_ms > 0
+            if a.elapsed_ms < a.duration_ms && a.duration_ms > 0 {
+                let t = clamp_i32((a.elapsed_ms * 256) / a.duration_ms, 0, 256)
+                let inv = 256 - t
+                let inv3 = ((inv * inv) / 256 * inv) / 256
+                let ease = 256 - inv3
+                let sx = a.from_x + ((a.to_x - a.from_x) * ease) / 256
+                let sy = a.from_y + ((a.to_y - a.from_y) * ease) / 256
+                let arc = if a.is_leap { (t * (256 - t) * 22) / 16384 } else { 0 }
+                return (sx / 16, sy / 16, arc, flash)
+            }
+            return (base_x, base_y, 0, flash)
+        }
+    }
+    (base_x, base_y, 0, false)
+}
+
+/// Renders the complete 384x384 RGBA game board directly into out (needs >= 589824 bytes).
+pub fn render_frame(g: Game, gfx: GfxState, mut out: [u8]) -> i32 {
+    if out.len() < FB_BYTES.to_u64() {
+        return 0
+    }
+    let pulse = wave256(gfx.time_ms, 1400)
+    let fast_pulse = wave256(gfx.time_ms, 640)
+
+    let shake_x = 0
+    let shake_y = 0
+    if gfx.shake_ms > 0 && gfx.shake_mag > 0 {
+        let h = hash2(gfx.time_ms, gfx.shake_ms * 17)
+        let mag = gfx.shake_mag
+        shake_x = ((h % (mag * 2 + 1)) - mag)
+        shake_y = (((h / 7) % (mag * 2 + 1)) - mag)
+    }
+
+    for ty in 0i32..GRID_H {
+        for tx in 0i32..GRID_W {
+            let ox = tx * TILE_PX + shake_x
+            let oy = ty * TILE_PX + shake_y
+            let t = tile_at(g, tx, ty)
+            let wall_above = ty > 0 && tile_at(g, tx, ty - 1) == Tile.Wall
+            match t {
+                .Floor => render_floor_tile(mut out, ox, oy, tx, ty, wall_above, pulse)
+                .Wall => render_wall_tile(mut out, ox, oy, tx, ty)
+                .Pit => render_pit_tile(mut out, ox, oy, tx, ty, pulse)
+                .Spikes => render_spikes_tile(mut out, ox, oy, tx, ty, wall_above, pulse)
+                .Cracked => render_cracked_tile(mut out, ox, oy, tx, ty, wall_above, pulse)
+                .Barrel => render_barrel_tile(mut out, ox, oy, tx, ty, wall_above, pulse, gfx.time_ms)
+            }
+        }
+    }
+
+    for ty in 0i32..GRID_H {
+        for tx in 0i32..GRID_W {
+            let dmg = telegraph_damage_at(g, tx, ty)
+            if dmg > 0 {
+                let ox = tx * TILE_PX + shake_x
+                let oy = ty * TILE_PX + shake_y
+                let heavy = dmg >= 4
+                let fill_a = if heavy { 68 + (fast_pulse / 5) } else { 42 + (pulse / 6) }
+                let fill_c = if heavy {
+                    rgba(255, 110, 28, fill_a)
+                } else {
+                    rgba(239, 48, 64, fill_a)
+                }
+                fill_rect_blend(mut out, ox + 1, oy + 1, TILE_PX - 2, TILE_PX - 2, fill_c)
+
+                let border_a = 150 + (fast_pulse / 3)
+                let border_c = if heavy {
+                    rgba(255, 178, 48, clamp_i32(border_a, 140, 250))
+                } else {
+                    rgba(248, 84, 96, clamp_i32(border_a, 130, 235))
+                }
+                draw_rect_border(mut out, ox + 1, oy + 1, TILE_PX - 2, TILE_PX - 2, if heavy { 2 } else { 1 }, border_c)
+
+                fill_rect_blend(mut out, ox + 32, oy + 3, 13, 9, rgba(16, 8, 12, 210))
+                fill_rect_blend(mut out, ox + 34, oy + 7, 3, 1, rgba(255, 180, 120, 255))
+                let d_clamped = clamp_i32(dmg, 1, 9)
+                let d_col = if heavy { rgba(255, 224, 102, 255) } else { rgba(255, 160, 160, 255) }
+                draw_digit(mut out, ox + 39, oy + 5, d_clamped, 1, d_col)
+            }
+        }
+    }
+
+    let en_len = g.enemies.len()
+    for i in 0u64..en_len {
+        let e = g.enemies[i]
+        if e.alive && e.intent_active {
+            if e.kind == EnemyKind.Bomber {
+                let cx = e.intent_tx * TILE_PX + 24 + shake_x
+                let cy = e.intent_ty * TILE_PX + 24 + shake_y
+                let rad = 11 + (fast_pulse / 64)
+                draw_circle_ring(mut out, cx, cy, rad, 1, rgba(255, 168, 56, 210))
+                draw_line(mut out, cx - 6, cy, cx + 6, cy, rgba(255, 210, 90, 220), 1)
+                draw_line(mut out, cx, cy - 6, cx, cy + 6, rgba(255, 210, 90, 220), 1)
+            } else if e.kind == EnemyKind.Lancer || e.kind == EnemyKind.Warden {
+                let dx = e.intent_dir.dx()
+                let dy = e.intent_dir.dy()
+                let x0 = e.x * TILE_PX + 24 + shake_x
+                let y0 = e.y * TILE_PX + 24 + shake_y
+                let reach = 0
+                for step in 1i32..4 {
+                    let nx = e.x + dx * step
+                    let ny = e.y + dy * step
+                    if !in_bounds(nx, ny) || tile_at(g, nx, ny) == Tile.Wall {
+                        break
+                    }
+                    reach = step
+                }
+                if reach > 0 {
+                    let x1 = (e.x + dx * reach) * TILE_PX + 24 + shake_x
+                    let y1 = (e.y + dy * reach) * TILE_PX + 24 + shake_y
+                    let bcol = if e.kind == EnemyKind.Warden {
+                        rgba(255, 140, 48, 120 + fast_pulse / 4)
+                    } else {
+                        rgba(248, 113, 113, 110 + fast_pulse / 4)
+                    }
+                    draw_line(mut out, x0, y0, x1, y1, bcol, 2)
+                }
+            }
+        }
+    }
+
+    if gfx.ui_mode >= 0 && g.status == GameStatus.Playing {
+        let hcol = mode_highlight_color(gfx.ui_mode)
+        let fill_c = rgba(hcol.r.to_i32(), hcol.g.to_i32(), hcol.b.to_i32(), 32 + pulse / 12)
+        for ty in 0i32..GRID_H {
+            for tx in 0i32..GRID_W {
+                if is_valid_mode_target(g, gfx.ui_mode, tx, ty) {
+                    let ox = tx * TILE_PX + shake_x
+                    let oy = ty * TILE_PX + shake_y
+                    fill_rect_blend(mut out, ox + 2, oy + 2, TILE_PX - 4, TILE_PX - 4, fill_c)
+                    draw_corner_brackets(mut out, ox, oy, hcol)
+                }
+            }
+        }
+    }
+    if in_bounds(gfx.hover_x, gfx.hover_y) {
+        let ox = gfx.hover_x * TILE_PX + shake_x
+        let oy = gfx.hover_y * TILE_PX + shake_y
+        draw_corner_brackets(mut out, ox, oy, rgba(255, 250, 210, 235))
+    }
+
+    for row in 0i32..GRID_H {
+        for i in 0u64..en_len {
+            let e = g.enemies[i]
+            if e.alive && e.y == row {
+                let (ux, uy, arc, flash) = lookup_unit_pos(gfx, e.id, e.x, e.y)
+                let ox = ux + shake_x
+                let oy = uy + shake_y
+                let bob = wave256(gfx.time_ms + e.id * 211, 1100) / 110
+
+                draw_ellipse_shadow(mut out, ox + 24, oy + 38, 13, 5, 135)
+
+                if e.kind == EnemyKind.Warden && e.hp <= 6 {
+                    let rad = 18 + (fast_pulse / 64)
+                    draw_circle_ring(mut out, ox + 24, oy + 26, rad, 2, rgba(255, 108, 36, 175))
+                    draw_circle_ring(mut out, ox + 24, oy + 26, rad - 3, 1, rgba(255, 224, 96, 185))
+                }
+
+                let sid = e.kind.code() + 1
+                draw_sprite_2x(mut out, sid, ox + 8, oy + 6 - bob - arc, flash)
+
+                if e.intent_active {
+                    let ix = ox + 24 + e.intent_dir.dx() * 19
+                    let iy = oy + 24 + e.intent_dir.dy() * 19
+                    fill_rect_blend(mut out, ix - 3, iy - 3, 6, 6, rgba(255, 210, 80, 230))
+                    fill_rect_blend(mut out, ix - 2, iy - 2, 4, 4, rgba(239, 68, 68, 255))
+                }
+
+                draw_hp_bar(mut out, ox + 9, oy + 41, 30, e.hp, e.max_hp, false, 0)
+            }
+        }
+
+        if g.player_y == row && g.player_hp > 0 {
+            let (ux, uy, arc, flash) = lookup_unit_pos(gfx, -1, g.player_x, g.player_y)
+            let ox = ux + shake_x
+            let oy = uy + shake_y
+            let bob = wave256(gfx.time_ms, 950) / 110
+
+            let sh_rx = clamp_i32(13 - arc / 5, 7, 13)
+            draw_ellipse_shadow(mut out, ox + 24, oy + 38, sh_rx, 5, 145)
+
+            if g.shield > 0 || g.counter_shove {
+                let rad = 18 + (pulse / 85)
+                draw_circle_ring(mut out, ox + 24, oy + 25 - arc, rad, 2, rgba(72, 224, 255, 200))
+                draw_circle_ring(mut out, ox + 24, oy + 25 - arc, rad + 2, 1, rgba(250, 210, 90, 150))
+            }
+
+            draw_sprite_2x(mut out, 0, ox + 8, oy + 6 - bob - arc, flash)
+            draw_hp_bar(mut out, ox + 8, oy + 41, 32, g.player_hp, g.player_max_hp, true, g.shield)
+        }
+    }
+
+    let sw_n = gfx.shockwaves.len()
+    for i in 0u64..sw_n {
+        let s = gfx.shockwaves[i]
+        if s.max_life_ms > 0 {
+            let prog = 256 - (s.life_ms * 256) / s.max_life_ms
+            let rad = (s.max_radius * prog) / 256
+            let alpha = (s.color.a.to_i32() * s.life_ms) / s.max_life_ms
+            draw_circle_ring(mut out, s.cx + shake_x, s.cy + shake_y, rad, 2, rgba(s.color.r.to_i32(), s.color.g.to_i32(), s.color.b.to_i32(), alpha))
+        }
+    }
+
+    let b_n = gfx.beams.len()
+    for i in 0u64..b_n {
+        let b = gfx.beams[i]
+        if b.max_life_ms > 0 {
+            let alpha = (b.color.a.to_i32() * b.life_ms) / b.max_life_ms
+            let col = rgba(b.color.r.to_i32(), b.color.g.to_i32(), b.color.b.to_i32(), alpha)
+            draw_line(mut out, b.x0 + shake_x, b.y0 + shake_y, b.x1 + shake_x, b.y1 + shake_y, col, 3)
+        }
+    }
+
+    let p_n = gfx.particles.len()
+    for i in 0u64..p_n {
+        let p = gfx.particles[i]
+        if p.max_life_ms > 0 {
+            let alpha = (p.color.a.to_i32() * p.life_ms) / p.max_life_ms
+            let col = rgba(p.color.r.to_i32(), p.color.g.to_i32(), p.color.b.to_i32(), alpha)
+            fill_rect_blend(mut out, p.x / 16 + shake_x, p.y / 16 + shake_y, p.size, p.size, col)
+        }
+    }
+
+    if g.status == GameStatus.Victory {
+        draw_rect_border(mut out, 0, 0, FB_W, FB_H, 4, rgba(52, 211, 153, 210))
+    } else if g.status == GameStatus.Defeat {
+        fill_rect_blend(mut out, 0, 0, FB_W, FB_H, rgba(120, 12, 20, 64))
+        draw_rect_border(mut out, 0, 0, FB_W, FB_H, 4, rgba(239, 68, 68, 220))
+    }
+
+    FB_BYTES
+}

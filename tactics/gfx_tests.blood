@@ -1,0 +1,69 @@
+namespace tactics
+
+test "gfx render dimensions and pixels" {
+    let g = new_game_seeded(2026u64)
+    let gfx = new_gfx_state()
+    let tiny: Vec<u8> = []
+    for _ in 0i32..16 {
+        tiny.push(0u8)
+    }
+    assert render_frame(g, gfx, mut tiny) == 0
+
+    let buf: Vec<u8> = []
+    for _ in 0i32..FB_BYTES {
+        buf.push(0u8)
+    }
+    let written = render_frame(g, gfx, mut buf)
+    assert written == FB_BYTES
+
+    let non_zero: i32 = 0
+    let alpha_ok = true
+    let n_px = FB_W * FB_H
+    for i in 0i32..n_px {
+        let base = (i * 4).to_u64()
+        if buf[base] != 0u8 || buf[base + 1u64] != 0u8 || buf[base + 2u64] != 0u8 {
+            non_zero += 1
+        }
+        if buf[base + 3u64] != 255u8 {
+            alpha_ok = false
+        }
+    }
+    assert alpha_ok
+    assert non_zero > 100000
+}
+
+test "gfx tick decays fx" {
+    let gfx = new_gfx_state()
+    add_unit_anim(mut gfx, -1, 1, 1, 3, 1, 200, true, 150)
+    spawn_burst(mut gfx, 192, 192, 16, 40, 250, rgba(255, 120, 40, 255), rgba(255, 220, 90, 255), 3)
+    spawn_shockwave(mut gfx, 192, 192, 64, 300, rgba(255, 140, 48, 255))
+    spawn_beam(mut gfx, 100, 100, 200, 200, 180, rgba(192, 132, 252, 240))
+    trigger_shake(mut gfx, 6, 240)
+
+    assert gfx.anims.len() == 1u64
+    assert gfx.particles.len() == 16u64
+    assert gfx.shockwaves.len() == 1u64
+    assert gfx.beams.len() == 1u64
+    assert gfx.shake_ms == 240
+
+    tick_gfx(mut gfx, 100)
+    assert gfx.time_ms == 100
+    assert gfx.shake_ms == 140
+    assert gfx.anims.len() == 1u64
+
+    for _ in 0i32..10 {
+        tick_gfx(mut gfx, 100)
+    }
+    assert gfx.anims.len() == 0u64
+    assert gfx.particles.len() == 0u64
+    assert gfx.shockwaves.len() == 0u64
+    assert gfx.beams.len() == 0u64
+    assert gfx.shake_ms == 0 && gfx.shake_mag == 0
+}
+
+test "sprite data lengths" {
+    for sid in 0i32..6 {
+        let s = sprite_row_data(sid)
+        assert s.len() == 256u64
+    }
+}
